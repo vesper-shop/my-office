@@ -1,0 +1,31 @@
+# Development
+
+```sh
+cargo run -p my-office --release -- [files]
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+OFFICE_SNAPSHOT=/tmp/shot.png cargo run -p my-office --features snapshot -- file.docx
+```
+
+The first build compiles the four engines and takes a while. `snapshot` renders the window
+offscreen and quits, so no screen-recording permission is needed.
+
+## Tests
+
+- Adapters: `crates/*/tests/`, the real engine headless: edit, render, save, reopen.
+- Views: `#[cfg(test)]` in each view, a headless window driven one event at a time.
+
+## Packaging (macOS)
+
+```sh
+scripts/bundle-macos.sh --install
+swift scripts/set-default-apps.swift /Applications/Office.app docx xlsx pptx pdf
+```
+
+The first builds `Office.app` from `apps/desktop/bundle/` with the system's tools, signs it ad hoc
+and installs it. The second makes it the default app for those extensions.
+
+## Engine upgrades
+
+Move one engine's `rev`. For PdfCraft, move the `[patch.crates-io]` revisions with it. Then run the
+tests and snapshot a file of that kind.
