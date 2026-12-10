@@ -1,6 +1,7 @@
 #!/bin/sh
-# Builds Office.app in target/release/bundle; with --install, copies it to /Applications and
-# registers its document types with Launch Services.
+# Builds Office.app in target/release/bundle, with the four engine CLIs at the revisions the root
+# Cargo.toml pins. With --install, copies it to /Applications, registers its document types and
+# links the CLIs into ~/.local/bin.
 set -eu
 
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -14,6 +15,16 @@ cargo build --manifest-path "$root/Cargo.toml" -p my-office --release
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$root/target/release/my-office" "$app/Contents/MacOS/my-office"
+
+clis="wordcraft gridcraft deckcraft pdfcraft"
+for engine in $clis; do
+	pin=$(grep "^$engine-engine = " "$root/Cargo.toml")
+	git=$(echo "$pin" | sed 's/.*git = "\([^"]*\)".*/\1/')
+	rev=$(echo "$pin" | sed 's/.*rev = "\([^"]*\)".*/\1/')
+	cargo install --quiet --locked --force --git "$git" --rev "$rev" \
+		--root "$root/target/engine-cli" --target-dir "$root/target/engine-cli/build" "$engine-cli"
+	cp "$root/target/engine-cli/bin/$engine-cli" "$app/Contents/MacOS/$engine-cli"
+done
 sed "s/@VERSION@/$version/g" "$desktop/bundle/Info.plist" > "$app/Contents/Info.plist"
 plutil -lint -s "$app/Contents/Info.plist"
 
@@ -28,6 +39,9 @@ iconutil -c icns "$iconset" -o "$app/Contents/Resources/AppIcon.icns"
 rm -rf "$(dirname "$iconset")"
 
 # Ad-hoc signature: enough to run locally, not notarized.
+for engine in $clis; do
+	codesign --force --sign - "$app/Contents/MacOS/$engine-cli"
+done
 codesign --force --deep --sign - "$app"
 codesign --verify --deep --strict "$app"
 echo "Built $app ($version)"
@@ -45,4 +59,16 @@ if [ "${1:-}" = "--install" ]; then
 	ditto "$app" "$target"
 	/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$target"
 	echo "Installed $target"
+
+	bin="$HOME/.local/bin"
+	mkdir -p "$bin"
+	for engine in $clis; do
+		link="$bin/$engine-cli"
+		if [ -e "$link" ] && [ ! -L "$link" ]; then
+			echo "$link exists and is not a link; leaving it alone." >&2
+			continue
+		fi
+		ln -sf "$target/Contents/MacOS/$engine-cli" "$link"
+	done
+	echo "Linked the engine CLIs into $bin"
 fi

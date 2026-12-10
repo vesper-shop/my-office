@@ -16,7 +16,7 @@ window. Built on [GPUI Kit](https://github.com/longbridge/gpui-kit) and the
 
 ```sh
 cargo run -p my-office --release -- [files]   # Rust 1.95+
-scripts/bundle-macos.sh --install             # install Office.app
+scripts/bundle-macos.sh --install             # install Office.app and the engine CLIs
 ```
 
 | Keys         | Action          |

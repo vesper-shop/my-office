@@ -23,7 +23,9 @@ swift scripts/set-default-apps.swift /Applications/Office.app docx xlsx pptx pdf
 ```
 
 The first builds `Office.app` from `apps/desktop/bundle/` with the system's tools, signs it ad hoc
-and installs it. The second makes it the default app for those extensions.
+and installs it. It also builds the four engine CLIs (`wordcraft-cli`, `gridcraft-cli`,
+`deckcraft-cli`, `pdfcraft-cli`) at the pinned revisions into the app, and links them into
+`~/.local/bin`. The second makes Office the default app for those extensions.
 
 ## Engine upgrades
 
