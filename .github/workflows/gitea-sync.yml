@@ -1,0 +1,27 @@
+name: Sync to Gitea
+
+on:
+  push:
+  workflow_dispatch:
+
+concurrency:
+  group: gitea-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - name: Push branches and tags
+        env:
+          GITEA_TOKEN: ${{ secrets.GITEA_TOKEN }}
+        run: |
+          git remote set-head origin --delete || true
+          # HTTP/2 through the proxy drops large pushes, and without negotiation a squash uploads everything.
+          git -c http.version=HTTP/1.1 -c push.negotiate=true push --force --prune \
+            "https://Pleasure1234:${GITEA_TOKEN}@git.yiming1234.cn/${GITHUB_REPOSITORY}.git" \
+            'refs/remotes/origin/*:refs/heads/*' \
+            'refs/tags/*:refs/tags/*'
