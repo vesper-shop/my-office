@@ -9,7 +9,8 @@ on:
 jobs:
   rust:
     name: Rust
-    runs-on: macos-latest
+    # Arm runners are so scarce that most runs were cancelled before one was free.
+    runs-on: macos-26-intel
 
     steps:
       - name: Checkout
