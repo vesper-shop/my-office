@@ -25,3 +25,7 @@ OFFICE_SNAPSHOT=/tmp/shot cargo run -p my-office --features snapshot -- file.doc
 
 To upgrade an engine, move its `rev`, one engine at a time. For PdfCraft, move the
 `[patch.crates-io]` revisions with it. Then run the tests and snapshot a file of that kind.
+
+To release, raise `version` in `apps/desktop/Cargo.toml`, run the `Release` workflow and publish its
+draft. The secret `TAURI_SIGNING_PRIVATE_KEY` signs updates for the public key in `update.rs`; installed
+copies accept no other key, so never replace the pair.

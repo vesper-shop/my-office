@@ -6,7 +6,9 @@ rust-version.workspace = true
 
 [dependencies]
 async-channel.workspace = true
+cargo-packager-updater.workspace = true
 dirs.workspace = true
+dunce.workspace = true
 serde_json.workspace = true
 gpui-kit.workspace = true
 image.workspace = true
@@ -14,6 +16,7 @@ document.workspace = true
 spreadsheet.workspace = true
 presentation.workspace = true
 pdf.workspace = true
+reqwest.workspace = true
 url.workspace = true
 
 [features]
@@ -25,3 +28,20 @@ snapshot = ["gpui-kit/gpui-fast", "gpui-kit/test-support"]
 pdfcraft-fonts.workspace = true
 gpui-kit = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true
+
+[target.'cfg(windows)'.build-dependencies]
+winresource.workspace = true
+
+[package.metadata.packager]
+product-name = "Office"
+identifier = "me.you-find.office"
+description = "Documents, spreadsheets, presentations and PDF in one window"
+icons = ["bundle/icon.png", "bundle/icon.ico"]
+authors = ["vesper-shop"]
+publisher = "vesper-shop"
+out-dir = "../../target/release/bundle"
+
+[package.metadata.packager.deb]
+package-name = "my-office"
+depends = ["fonts-dejavu-core", "libfontconfig1", "libvulkan1 | libegl1", "libxkbcommon-x11-0"]
+desktop-template = "bundle/my-office.desktop"

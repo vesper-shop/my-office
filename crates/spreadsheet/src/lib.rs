@@ -1,54 +1,53 @@
-//! Spreadsheets on the GridCraft engine.
-//!
-//! The engine owns workbooks, formulas, recalculation, number formats and file formats. This
-//! crate exposes what the shell draws and edits: sheet geometry in pixels at 100 % zoom, the
-//! formatted text and basic style of a cell, the selection and cell input.
+//! Spreadsheets on the GridCraft engine. Lines are measured in pixels at 100 % zoom.
 
 use std::path::{Path, PathBuf};
 
-use gridcraft_engine::Session;
-use gridcraft_engine::core::{CellRef, RangeRef};
-use gridcraft_engine::model::{HAlign, PatternType};
+use gridcraft_engine::model::{Sheet, Visibility};
+use gridcraft_engine::{DocState, Session, display, io::FileKind};
 use serde_json::{Value, json};
 
-pub use gridcraft_engine::core::CellRef as Cell;
+pub use self::cell::{Align, CellView};
+pub use gridcraft_engine::core::{CellRef as Cell, RangeRef as Range};
+pub use gridcraft_engine::model::LineIndex as Lines;
 
-/// Workbook formats the engine opens. Plain text and HTML, which it also reads, open as documents.
+mod cell;
+
+/// Plain text and HTML, which the engine also reads, open as documents.
 pub const EXTENSIONS: &[&str] = &[
     "xlsx", "xlsm", "xltx", "xltm", "xls", "xlt", "xlsb", "ods", "csv", "tsv", "slk",
 ];
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Align {
-    #[default]
-    Left,
-    Center,
-    Right,
-}
-
-/// What a cell shows.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct CellView {
-    pub text: String,
-    pub bold: bool,
-    pub italic: bool,
-    pub underline: bool,
-    pub align: Align,
-    /// Text colour; `None` is automatic.
-    pub color: Option<[u8; 3]>,
-    /// Solid fill; `None` shows the grid.
-    pub fill: Option<[u8; 3]>,
-}
+pub const READ_ONLY: &[&str] = &["xls", "xlt", "xlsb", "ods", "slk"];
 
 pub struct Workbook {
     session: Session,
+    geometry: Geometry,
+}
+
+/// Kept until the sheet changes, because building it visits every row that is hidden or has a
+/// height of its own.
+struct Geometry {
+    /// The revision and the sheet, once one has been measured.
+    of: Option<(u64, usize)>,
+    rows: Lines,
+    columns: Lines,
+}
+
+impl Geometry {
+    fn new(of: Option<(u64, usize)>, sheet: &Sheet) -> Self {
+        let end = Range::all().end;
+        Self {
+            of,
+            rows: Lines::new(&sheet.rows, sheet.default_row_height, end.row + 1),
+            columns: Lines::new(&sheet.cols, sheet.default_col_width, end.col + 1),
+        }
+    }
 }
 
 impl Workbook {
     pub fn new() -> Self {
         let mut session = Session::new();
         session.new_workbook();
-        Self { session }
+        Self::with(session)
     }
 
     pub fn open(path: &Path) -> Result<Self, String> {
@@ -56,12 +55,49 @@ impl Workbook {
         session
             .execute("file.open", json!({ "path": path.to_string_lossy() }))
             .map_err(|e| e.to_string())?;
-        Ok(Self { session })
+        // The engine forgets where a format that it only reads came from.
+        let doc = session.doc_mut().map_err(|e| e.to_string())?;
+        doc.path = Some(path.to_string_lossy().into_owned());
+        Ok(Self::with(session))
+    }
+
+    fn with(session: Session) -> Self {
+        let mut book = Self {
+            session,
+            geometry: Geometry::new(None, &Sheet::new("")),
+        };
+        book.measure();
+        book
+    }
+
+    fn measure(&mut self) {
+        if let Ok(doc) = self.session.doc() {
+            let of = Some((doc.revision, doc.wb.active_sheet()));
+            if self.geometry.of != of {
+                self.geometry = Geometry::new(of, &doc.wb.sheets[doc.wb.active_sheet()]);
+            }
+        }
+    }
+
+    fn sheet(&self) -> Option<&Sheet> {
+        self.session.doc().ok()?.wb.active()
     }
 
     pub fn save(&mut self, path: &Path) -> Result<(), String> {
-        self.run("file.saveAs", json!({ "path": path.to_string_lossy() }))
-            .map(drop)
+        let path = path.to_string_lossy();
+        self.run("file.saveAs", json!({ "path": path }))?;
+        // The engine never takes a text file for the workbook's own. It is, as long as it holds
+        // every sheet.
+        let text = matches!(
+            FileKind::from_path(&path),
+            Some(FileKind::Csv | FileKind::Tsv)
+        );
+        let doc = self.session.doc_mut().map_err(|e| e.to_string())?;
+        if text && doc.wb.sheets.len() == 1 {
+            doc.saved = doc.wb.clone();
+            doc.path = Some(path.into_owned());
+        }
+        Ok(())
     }
 
     pub fn path(&self) -> Option<PathBuf> {
@@ -72,160 +108,132 @@ impl Workbook {
         self.session.doc().is_ok_and(|doc| doc.is_dirty())
     }
 
-    pub fn revision(&self) -> u64 {
-        self.session.doc().map_or(0, |doc| doc.revision)
-    }
-
-    pub fn sheets(&self) -> Vec<String> {
-        self.session
-            .doc()
-            .map(|doc| doc.wb.sheets.iter().map(|s| s.name.clone()).collect())
-            .unwrap_or_default()
+    /// Index and name, without the hidden sheets.
+    pub fn sheets(&self) -> Vec<(usize, String)> {
+        let Ok(doc) = self.session.doc() else {
+            return Vec::new();
+        };
+        let sheets = doc.wb.sheets.iter().enumerate();
+        sheets
+            .filter(|(_, sheet)| sheet.visibility == Visibility::Visible)
+            .map(|(index, sheet)| (index, sheet.name.clone()))
+            .collect()
     }
 
     pub fn active_sheet(&self) -> usize {
         self.session.doc().map_or(0, |doc| doc.wb.active_sheet())
     }
 
-    pub fn activate_sheet(&mut self, index: usize) {
-        let _ = self.run("sheet.activate", json!({ "sheet": index }));
+    pub fn rows(&self) -> &Lines {
+        &self.geometry.rows
     }
 
-    pub fn add_sheet(&mut self) {
-        let _ = self.run("home.insertSheet", json!({}));
+    pub fn columns(&self) -> &Lines {
+        &self.geometry.columns
     }
 
-    /// Column width in pixels at 100 % zoom (0 when hidden).
-    pub fn column_width(&self, col: u32) -> f32 {
-        self.session.doc().map_or(64.0, |doc| {
-            doc.wb.sheets[doc.wb.active_sheet()].col_width(col)
+    /// How many rows and columns do not scroll.
+    pub fn frozen(&self) -> (u32, u32) {
+        self.sheet()
+            .and_then(|sheet| sheet.freeze)
+            .unwrap_or_default()
+    }
+
+    /// The last used row and column.
+    pub fn end(&self) -> Cell {
+        self.sheet()
+            .and_then(Sheet::used_range)
+            .map_or_else(Cell::default, |used| used.end)
+    }
+
+    pub fn merges(&self, range: Range) -> Vec<Range> {
+        let merges = self.sheet().map_or(&[][..], |sheet| &sheet.merges);
+        merges
+            .iter()
+            .filter(|merge| merge.intersects(&range))
+            .copied()
+            .collect()
+    }
+
+    /// A cell with only a style is empty too.
+    pub fn is_empty(&self, at: Cell) -> bool {
+        self.sheet()
+            .and_then(|sheet| sheet.value_ref(at))
+            .is_none_or(|value| value.is_empty())
+    }
+
+    pub fn is_checkbox(&self, at: Cell) -> bool {
+        self.session.doc().is_ok_and(|doc| {
+            let style = doc.wb.active().map(|sheet| sheet.style_id(at));
+            style.is_some_and(|id| doc.wb.styles.get(id).num_fmt.as_str() == "checkbox")
         })
     }
 
-    /// Row height in pixels at 100 % zoom (0 when hidden).
-    pub fn row_height(&self, row: u32) -> f32 {
-        self.session.doc().map_or(20.0, |doc| {
-            doc.wb.sheets[doc.wb.active_sheet()].row_height(row)
-        })
+    /// `None` for a cell that shows nothing.
+    pub fn cell(&self, at: Cell) -> Option<CellView> {
+        let book = &self.session.doc().ok()?.wb;
+        CellView::new(book, book.active()?, at)
     }
 
-    /// The column `x` pixels from the sheet's left edge at 100 % zoom.
-    pub fn column_at(&self, x: f32) -> u32 {
-        self.session.doc().map_or(0, |doc| {
-            doc.wb.sheets[doc.wb.active_sheet()].col_at(f64::from(x))
-        })
+    /// `None` if the format of the cell does not allow rounding.
+    pub fn rounded(&self, at: Cell, width: usize) -> Option<String> {
+        let book = &self.session.doc().ok()?.wb;
+        cell::rounded(book, book.active()?, at, width)
     }
 
-    /// The row `y` pixels from the sheet's top edge at 100 % zoom.
-    pub fn row_at(&self, y: f32) -> u32 {
-        self.session.doc().map_or(0, |doc| {
-            doc.wb.sheets[doc.wb.active_sheet()].row_at(f64::from(y))
-        })
+    /// The formula of a cell, or its value as typed.
+    pub fn input(&self, at: Cell) -> String {
+        let book = self.session.doc().ok().map(|doc| &doc.wb);
+        book.and_then(|book| Some(display::edit_text(book, book.active()?, at)))
+            .unwrap_or_default()
     }
 
-    /// Where a column starts, in pixels at 100 % zoom.
-    pub fn column_left(&self, col: u32) -> f32 {
-        self.session.doc().map_or(0.0, |doc| {
-            doc.wb.sheets[doc.wb.active_sheet()].col_left(col) as f32
-        })
+    /// The active cell and the bounds of the selection.
+    pub fn selection(&self) -> (Cell, Range) {
+        self.session.doc().map_or_else(
+            |_| Default::default(),
+            |doc| (doc.selection.active, doc.selection.bounds()),
+        )
     }
 
-    /// Where a row starts, in pixels at 100 % zoom.
-    pub fn row_top(&self, row: u32) -> f32 {
-        self.session.doc().map_or(0.0, |doc| {
-            doc.wb.sheets[doc.wb.active_sheet()].row_top(row) as f32
-        })
+    /// Cells merged into one count as one.
+    pub fn is_one_cell_selected(&self) -> bool {
+        let one = |doc: &DocState| {
+            let selection = &doc.selection;
+            let merged = |sheet| selection.is_one_merged_cell(sheet);
+            selection.is_single_cell() || doc.wb.active().is_some_and(merged)
+        };
+        self.session.doc().is_ok_and(one)
     }
 
-    /// The last used row and column, at least the first screenful.
-    pub fn extent(&self) -> (u32, u32) {
-        let used = self
-            .session
+    /// The corner that Shift and an arrow key move.
+    pub fn moving_end(&self) -> Cell {
+        self.session
             .doc()
-            .ok()
-            .and_then(|doc| doc.wb.sheets[doc.wb.active_sheet()].used_range());
-        used.map_or((0, 0), |r| (r.end.row, r.end.col))
+            .map_or_else(|_| Cell::default(), |doc| doc.selection.moving_end())
     }
 
-    pub fn cell(&self, row: u32, col: u32) -> Option<CellView> {
-        let doc = self.session.doc().ok()?;
-        let wb = &doc.wb;
-        let sheet = &wb.sheets[wb.active_sheet()];
-        let at = CellRef::new(row, col);
-        let text = gridcraft_engine::display::cell_text(wb, sheet, at);
-        let cell = sheet.cell(at);
-        if text.is_empty() && cell.is_none() {
-            return None;
-        }
-        let style = wb.styles.get(cell.map(|c| c.style).unwrap_or_default());
-        let numeric = cell.is_some_and(|c| c.value.is_number());
-        let align = match style.align.h {
-            HAlign::Center | HAlign::CenterAcross | HAlign::Distributed => Align::Center,
-            HAlign::Right => Align::Right,
-            HAlign::General if numeric => Align::Right,
-            _ => Align::Left,
-        };
-        let fill = (style.fill.pattern == PatternType::Solid)
-            .then(|| style.fill.fg.resolve(&wb.theme))
-            .flatten();
-        Some(CellView {
-            text,
-            bold: style.font.bold,
-            italic: style.font.italic,
-            underline: style.font.underline != Default::default(),
-            align,
-            color: style.font.color.resolve(&wb.theme),
-            fill,
-        })
+    pub fn select(&mut self, active: Cell, range: Range) -> Result<(), String> {
+        let params = json!({ "range": range.a1(), "active": active.a1() });
+        self.run("selection.set", params)?;
+        // The command anchors the selection at its top left corner.
+        let doc = self.session.doc_mut().map_err(|e| e.to_string())?;
+        doc.selection.anchor = active;
+        Ok(())
     }
 
-    /// What the formula bar shows for a cell: its formula, or its value as typed.
-    pub fn input(&self, row: u32, col: u32) -> String {
-        let Ok(doc) = self.session.doc() else {
-            return String::new();
-        };
-        let sheet = &doc.wb.sheets[doc.wb.active_sheet()];
-        gridcraft_engine::display::edit_text(&doc.wb, sheet, CellRef::new(row, col))
-    }
-
-    /// The active cell and the bounds of the selection: (row, col), (top, left, bottom, right).
-    pub fn selection(&self) -> ((u32, u32), (u32, u32, u32, u32)) {
-        let Ok(doc) = self.session.doc() else {
-            return ((0, 0), (0, 0, 0, 0));
-        };
-        let active = doc.selection.active;
-        let b = doc.selection.bounds();
-        (
-            (active.row, active.col),
-            (b.start.row, b.start.col, b.end.row, b.end.col),
-        )
-    }
-
-    pub fn select(&mut self, row: u32, col: u32, extend: bool) {
-        let at = CellRef::new(row, col);
-        let params = if extend {
-            let anchor = self.session.doc().map(|d| d.selection.anchor).unwrap_or(at);
-            json!({ "range": RangeRef::new(anchor, at).a1(), "active": anchor.a1() })
-        } else {
-            json!({ "range": at.a1() })
-        };
-        let _ = self.run("selection.set", params);
-    }
-
-    /// Enters text, a number or `=formula` into a cell.
-    pub fn set(&mut self, row: u32, col: u32, input: &str) -> Result<(), String> {
-        self.run(
-            "cell.set",
-            json!({ "cell": CellRef::new(row, col).a1(), "input": input }),
-        )
-        .map(drop)
+    pub fn set(&mut self, at: Cell, input: &str) -> Result<(), String> {
+        self.run("cell.set", json!({ "cell": at.a1(), "input": input }))
+            .map(drop)
     }
 
     pub fn run(&mut self, id: &str, params: Value) -> Result<Value, String> {
-        self.session.execute(id, params).map_err(|e| e.to_string())
+        let result = self.session.execute(id, params).map_err(|e| e.to_string());
+        self.measure();
+        result
     }
 
-    /// Default shortcuts as the engine declares them (`Cmd+B`), with their command ids.
+    /// Shortcuts as the engine writes them (`Cmd+B`), with their command ids.
     pub fn shortcuts() -> Vec<(&'static str, &'static str)> {
         gridcraft_engine::command_specs()
             .iter()
@@ -251,7 +259,7 @@ impl Default for Workbook {
 
 /// `A`, `B`, … `AA` for a zero-based column.
 pub fn column_name(col: u32) -> String {
-    let a1 = CellRef::new(0, col).a1();
+    let a1 = Cell::new(0, col).a1();
     a1.trim_end_matches(|c: char| c.is_ascii_digit())
         .to_string()
 }

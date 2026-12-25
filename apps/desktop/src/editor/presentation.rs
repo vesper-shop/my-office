@@ -1,27 +1,19 @@
-//! Presentation view: DeckCraft slides with a thumbnail rail, pointer tools and text editing.
-
-use std::cell::Cell as Shared;
 use std::collections::HashMap;
-use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
 use std::sync::Arc;
 
-use ::presentation::{Gesture, Presentation};
+use ::presentation::{Gesture, Mods, Presentation, SlideKey};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::ActiveTheme;
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use serde_json::{Value, json};
 
 use super::caret::Blink;
 use super::keys::Shortcuts;
-use super::raster::render_image;
-use super::{FileView, canvas_color, separator, status_bar, tool, toolbar};
+use super::{FileView, separator, status_bar, tool, toolbar};
 
-const RAIL_W: f32 = 196.0;
-const THUMB_W: f32 = 148.0;
-const MARGIN: f32 = 40.0;
+mod canvas;
+mod input;
+mod rail;
 
 pub struct PresentationView {
     deck: Presentation,
@@ -29,12 +21,11 @@ pub struct PresentationView {
     keys: Shortcuts,
     rail: UniformListScrollHandle,
     /// Thumbnails keyed by slide content, so only edited slides are drawn again.
-    thumbs: HashMap<usize, Arc<RenderImage>>,
+    thumbs: HashMap<SlideKey, Arc<RenderImage>>,
     /// The slide on the canvas: (revision, slide, scale) it was drawn for.
     slide: Option<((u64, usize, u32), Arc<RenderImage>)>,
-    /// Where the slide and the area around it were last painted.
-    bounds: Rc<Shared<Bounds<Pixels>>>,
-    area: Rc<Shared<Bounds<Pixels>>>,
+    /// Of the slide, in the window.
+    bounds: Bounds<Pixels>,
     marked: Option<String>,
     dragging: bool,
     blink: Entity<Blink>,
@@ -43,25 +34,43 @@ pub struct PresentationView {
 impl PresentationView {
     pub fn new(deck: Presentation, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
-        Self {
+        let blink = Blink::new(&focus, window, cx);
+        // Without a caret on the slide there is nothing to draw twice a second.
+        cx.on_focus(&focus, window, |this, _, cx| this.show_caret(cx))
+            .detach();
+        let view = Self {
             deck,
-            blink: Blink::new(&focus, window, cx),
+            blink,
             focus,
             keys: Shortcuts::new(Presentation::shortcuts()),
             rail: UniformListScrollHandle::new(),
             thumbs: HashMap::new(),
             slide: None,
-            bounds: Rc::default(),
-            area: Rc::default(),
+            bounds: Bounds::default(),
             marked: None,
             dragging: false,
-        }
+        };
+        view.show_caret(cx);
+        view
+    }
+
+    fn show_caret(&self, cx: &mut Context<Self>) {
+        let blink = if self.deck.is_editing_text() {
+            Blink::restart
+        } else {
+            Blink::stop
+        };
+        self.blink.update(cx, blink);
     }
 
     fn run(&mut self, id: &str, params: Value, cx: &mut Context<Self>) {
         // A command that does not apply (Copy with nothing selected) leaves the deck as it was.
         let _ = super::clipboard::run(id, params, cx, |id, params| self.deck.run(id, params));
-        self.blink.update(cx, Blink::restart);
+        self.show_slide(cx);
+    }
+
+    fn show_slide(&mut self, cx: &mut Context<Self>) {
+        self.show_caret(cx);
         self.rail
             .scroll_to_item(self.deck.current_slide(), ScrollStrategy::Nearest);
         cx.notify();
@@ -69,75 +78,41 @@ impl PresentationView {
 
     fn go(&mut self, index: usize, cx: &mut Context<Self>) {
         self.deck.go(index);
-        self.rail.scroll_to_item(index, ScrollStrategy::Nearest);
-        cx.notify();
+        self.show_slide(cx);
     }
 
-    /// Points per pixel on the canvas, from the last paint.
-    fn to_slide(&self, position: Point<Pixels>) -> (f64, f64, f64) {
-        let b = self.bounds.get();
-        let (w, _) = self.deck.slide_size();
-        let scale = f64::from(f32::from(b.size.width)) / w;
-        let local = position - b.origin;
-        (
-            f64::from(f32::from(local.x)) / scale,
-            f64::from(f32::from(local.y)) / scale,
-            4.0 / scale,
-        )
+    /// Pixels per slide point.
+    fn scale(&self) -> f64 {
+        f64::from(self.bounds.size.width) / self.deck.slide_size().0
+    }
+
+    fn in_window(&self, [x, y]: [f64; 2]) -> Point<Pixels> {
+        let at = |length: f64| px((length * self.scale()) as f32);
+        self.bounds.origin + point(at(x), at(y))
     }
 
     fn on_key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let keystroke = &event.keystroke;
-        let m = &keystroke.modifiers;
-        let editing = self.deck.is_editing_text();
-        let id = match keystroke.key.as_str() {
-            "left" | "right" | "up" | "down" if editing => {
-                let to = if m.alt {
-                    format!("word{}", capitalize(&keystroke.key))
-                } else {
-                    keystroke.key.clone()
+        let keys = keystroke.modifiers;
+        match keystroke.key.as_str() {
+            // What these keys do depends on what is selected, which the engine knows.
+            "left" | "right" | "up" | "down" | "home" | "end" | "pageup" | "pagedown"
+            | "backspace" | "delete" | "enter" | "tab" | "escape" => {
+                let keys = Mods {
+                    shift: keys.shift,
+                    alt: keys.alt,
+                    cmd: keys.secondary(cx),
                 };
-                self.run("text.move", json!({ "to": to, "extend": m.shift }), cx);
-                cx.stop_propagation();
-                return;
-            }
-            "backspace" | "delete" if editing => {
-                let dir = if keystroke.key == "delete" {
-                    "forward"
-                } else {
-                    "backward"
-                };
-                self.run("text.delete", json!({ "dir": dir }), cx);
-                cx.stop_propagation();
-                return;
-            }
-            "enter" if editing => {
-                self.run("text.insert", json!({ "text": "\n" }), cx);
-                cx.stop_propagation();
-                return;
-            }
-            "escape" if editing => "text.exit",
-            "backspace" => "edit.delete",
-            "up" | "left" | "pageup" if !editing => {
-                self.go(self.deck.current_slide().saturating_sub(1), cx);
-                cx.stop_propagation();
-                return;
-            }
-            "down" | "right" | "pagedown" if !editing => {
-                self.go(
-                    (self.deck.current_slide() + 1).min(self.deck.slide_count().saturating_sub(1)),
-                    cx,
-                );
-                cx.stop_propagation();
-                return;
+                // A key that does not apply (Backspace with nothing selected) does nothing.
+                let _ = self.deck.key(&keystroke.key, keys);
+                self.show_slide(cx);
             }
             _ => match self.keys.command(keystroke) {
-                Some(id) => id,
+                Some(id) => self.run(id, json!({}), cx),
                 None => return,
             },
-        };
+        }
         cx.stop_propagation();
-        self.run(id, json!({}), cx);
     }
 
     fn on_mouse_down(
@@ -147,36 +122,40 @@ impl PresentationView {
         cx: &mut Context<Self>,
     ) {
         window.focus(&self.focus, cx);
-        let (x, y, tolerance) = self.to_slide(event.position);
         let gesture = if event.click_count >= 2 {
             Gesture::DoubleClick
         } else {
             Gesture::Down
         };
-        self.deck
-            .pointer(gesture, x, y, event.modifiers.shift, tolerance);
         self.dragging = gesture == Gesture::Down;
-        self.blink.update(cx, Blink::restart);
-        cx.notify();
+        self.point(gesture, event.position, event.modifiers, cx);
     }
 
-    fn on_mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_drag(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
         if self.dragging && event.pressed_button == Some(MouseButton::Left) {
-            let (x, y, tolerance) = self.to_slide(event.position);
-            self.deck
-                .pointer(Gesture::Drag, x, y, event.modifiers.shift, tolerance);
-            self.blink.update(cx, Blink::restart);
-            cx.notify();
+            self.point(Gesture::Drag, event.position, event.modifiers, cx);
         }
     }
 
-    fn on_mouse_up(&mut self, event: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if std::mem::take(&mut self.dragging) {
-            let (x, y, tolerance) = self.to_slide(event.position);
-            self.deck
-                .pointer(Gesture::Up, x, y, event.modifiers.shift, tolerance);
-            cx.notify();
+    fn on_release(&mut self, event: &MouseUpEvent, cx: &mut Context<Self>) {
+        if self.dragging && event.button == MouseButton::Left {
+            self.dragging = false;
+            self.point(Gesture::Up, event.position, event.modifiers, cx);
         }
+    }
+
+    fn point(
+        &mut self,
+        gesture: Gesture,
+        position: Point<Pixels>,
+        keys: Modifiers,
+        cx: &mut Context<Self>,
+    ) {
+        let (scale, position) = (self.scale(), position - self.bounds.origin);
+        let [x, y] = [position.x, position.y].map(|length| f64::from(length) / scale);
+        self.deck.pointer(gesture, x, y, keys.shift, 4.0 / scale);
+        self.show_caret(cx);
+        cx.notify();
     }
 
     fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -227,239 +206,14 @@ impl PresentationView {
                     .on_click(command("format.alignRight", json!({}))),
             )
     }
-
-    fn render_rail(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let count = self.deck.slide_count();
-        let keys: Vec<_> = (0..count).filter_map(|i| self.deck.slide_key(i)).collect();
-        for (_, image) in self.thumbs.extract_if(|key, _| !keys.contains(key)) {
-            cx.drop_image(image, Some(window));
-        }
-        let theme = cx.theme();
-        let (border, background) = (theme.border, theme.background);
-        // Only the thumbnails in view are drawn, so a long deck opens as fast as a short one.
-        uniform_list(
-            "rail",
-            count,
-            cx.processor(|this, slides: Range<usize>, window, cx| {
-                let (w, h) = this.deck.slide_size();
-                let scale = f64::from(THUMB_W * window.scale_factor()) / w;
-                let current = this.deck.current_slide();
-                let theme = cx.theme().colors;
-                slides
-                    .map(|i| {
-                        let image = this.deck.slide_key(i).and_then(|key| {
-                            if let Some(image) = this.thumbs.get(&key) {
-                                return Some(image.clone());
-                            }
-                            let image = render_image(this.deck.render(i, scale, false)?);
-                            this.thumbs.insert(key, image.clone());
-                            Some(image)
-                        });
-                        div()
-                            .id(("slide", i))
-                            .flex()
-                            .gap_2()
-                            .px_3()
-                            .py_1p5()
-                            .cursor_pointer()
-                            .on_click(cx.listener(move |this, _, _, cx| this.go(i, cx)))
-                            .child(
-                                div()
-                                    .w(px(16.0))
-                                    .text_xs()
-                                    .text_right()
-                                    .text_color(theme.muted_foreground)
-                                    .child((i + 1).to_string()),
-                            )
-                            .child(
-                                div()
-                                    .w(px(THUMB_W))
-                                    .h(px(THUMB_W * (h / w) as f32))
-                                    .flex_none()
-                                    .bg(white())
-                                    .rounded_sm()
-                                    .border_2()
-                                    .border_color(if i == current {
-                                        theme.ring
-                                    } else {
-                                        theme.border.opacity(0.0)
-                                    })
-                                    .shadow_xs()
-                                    .overflow_hidden()
-                                    .when_some(image, |d, image| d.child(img(image).size_full())),
-                            )
-                    })
-                    .collect::<Vec<_>>()
-            }),
-        )
-        .w(px(RAIL_W))
-        .flex_none()
-        .h_full()
-        .py_2()
-        .track_scroll(&self.rail)
-        .border_r_1()
-        .border_color(border)
-        .bg(background)
-    }
-
-    fn render_canvas(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (w, h) = self.deck.slide_size();
-        let fit = {
-            let parent = self.area.get().size;
-            let sx = (f32::from(parent.width) - 2.0 * MARGIN).max(80.0) / w as f32;
-            let sy = (f32::from(parent.height) - 2.0 * MARGIN).max(45.0) / h as f32;
-            sx.min(sy)
-        };
-        let (sw, sh) = (w as f32 * fit, h as f32 * fit);
-        let index = self.deck.current_slide();
-        let raster_scale = f64::from(fit * window.scale_factor());
-        let key = (self.deck.revision(), index, (raster_scale * 1000.0) as u32);
-        let image = match &self.slide {
-            Some((k, image)) if *k == key => Some(image.clone()),
-            _ => {
-                if let Some((_, old)) = self.slide.take() {
-                    cx.drop_image(old, Some(window));
-                }
-                self.deck
-                    .render(index, raster_scale, true)
-                    .map(render_image)
-                    .inspect(|image| self.slide = Some((key, image.clone())))
-            }
-        };
-        let overlay = self.deck.overlay();
-        let theme = cx.theme();
-        let scale = fit as f64;
-        let at = |[x, y]: [f64; 2]| point(px((x * scale) as f32), px((y * scale) as f32));
-        // Frames turn with their shapes, so their outlines are paths through the corners.
-        let outlines: Vec<[Point<Pixels>; 4]> = overlay
-            .selected
-            .iter()
-            .map(|frame| [0, 2, 4, 6].map(|i| at(frame.handles[i])))
-            .collect();
-        let color = theme.ring;
-        let mut marks: Vec<AnyElement> = vec![
-            canvas(
-                |_, _, _| {},
-                move |bounds, _, window, _| {
-                    for corners in &outlines {
-                        let mut path = PathBuilder::stroke(px(1.0));
-                        path.move_to(bounds.origin + corners[3]);
-                        for corner in corners {
-                            path.line_to(bounds.origin + *corner);
-                        }
-                        if let Ok(path) = path.build() {
-                            window.paint_path(path, color);
-                        }
-                    }
-                },
-            )
-            .absolute()
-            .top_0()
-            .left_0()
-            .size_full()
-            .into_any_element(),
-        ];
-        let knob = |p: Point<Pixels>, size: f32| {
-            div()
-                .absolute()
-                .left(p.x - px(size / 2.0))
-                .top(p.y - px(size / 2.0))
-                .size(px(size))
-                .bg(white())
-                .border_1()
-                .border_color(theme.ring)
-        };
-        for frame in overlay.selected.iter().filter(|frame| frame.resizable) {
-            marks.extend(frame.handles.map(|h| knob(at(h), 7.0).into_any_element()));
-            marks.extend(
-                frame
-                    .rotate
-                    .map(|r| knob(at(r), 9.0).rounded_full().into_any_element()),
-            );
-        }
-        if let Some([x0, y0, _, y1]) = overlay.caret.filter(|_| self.focus.is_focused(window)) {
-            let caret = div()
-                .absolute()
-                .left(px((x0 * scale) as f32))
-                .top(px((y0 * scale) as f32))
-                .h(px(((y1 - y0) * scale) as f32));
-            marks.push(match &self.marked {
-                Some(text) => caret
-                    .bg(white())
-                    .border_b_1()
-                    .border_color(black())
-                    .text_color(black())
-                    .text_size(px(((y1 - y0) * scale * 0.75) as f32))
-                    .child(text.clone())
-                    .into_any_element(),
-                None => caret
-                    .w(px(1.5))
-                    .when(self.blink.read(cx).visible(), |d| d.bg(theme.caret))
-                    .into_any_element(),
-            });
-        }
-        let bounds = self.bounds.clone();
-        let area = self.area.clone();
-        let entity = cx.entity();
-        let focus = self.focus.clone();
-        div()
-            .flex_1()
-            .relative()
-            .overflow_hidden()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(canvas_color(cx))
-            .child(
-                canvas(move |b, _, _| area.set(b), |_, _, _, _| {})
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .size_full(),
-            )
-            .child(
-                div()
-                    .relative()
-                    .w(px(sw))
-                    .h(px(sh))
-                    .bg(white())
-                    .shadow_md()
-                    .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
-                    .on_mouse_move(cx.listener(Self::on_mouse_move))
-                    .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
-                    .when_some(image, |d, image| d.child(img(image).size_full()))
-                    .children(marks)
-                    .child(
-                        canvas(
-                            move |b, _, _| bounds.set(b),
-                            move |b, _, window, cx| {
-                                window.handle_input(&focus, ElementInputHandler::new(b, entity), cx)
-                            },
-                        )
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .size_full(),
-                    ),
-            )
-    }
-}
-
-fn capitalize(s: &str) -> String {
-    let mut chars = s.chars();
-    chars
-        .next()
-        .map(|c| c.to_ascii_uppercase().to_string() + chars.as_str())
-        .unwrap_or_default()
 }
 
 impl Render for PresentationView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let status = format!(
-            "Slide {} of {}",
-            self.deck.current_slide() + 1,
-            self.deck.slide_count()
-        );
+        let status = match self.deck.slide_count() {
+            0 => "No slides".to_string(),
+            count => format!("Slide {} of {count}", self.deck.current_slide() + 1),
+        };
         div()
             .size_full()
             .flex()
@@ -474,7 +228,7 @@ impl Render for PresentationView {
                     .flex()
                     .min_h_0()
                     .child(self.render_rail(window, cx))
-                    .child(self.render_canvas(window, cx)),
+                    .child(self.render_canvas(cx)),
             )
             .child(status_bar(cx).child(status))
     }
@@ -503,209 +257,143 @@ impl FileView for PresentationView {
     fn zoom(&mut self, _: i32, _: &mut Window, _: &mut Context<Self>) {}
 }
 
-impl EntityInputHandler for PresentationView {
-    fn text_for_range(
-        &mut self,
-        _: Range<usize>,
-        _: &mut Option<Range<usize>>,
-        _: &mut Window,
-        _: &mut Context<Self>,
-    ) -> Option<String> {
-        Some(self.marked.clone().unwrap_or_default())
-    }
-
-    fn selected_text_range(
-        &mut self,
-        _: bool,
-        _: &mut Window,
-        _: &mut Context<Self>,
-    ) -> Option<UTF16Selection> {
-        let end = self.marked.as_ref().map_or(0, |m| m.encode_utf16().count());
-        Some(UTF16Selection {
-            range: end..end,
-            reversed: false,
-        })
-    }
-
-    fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
-        self.marked.as_ref().map(|m| 0..m.encode_utf16().count())
-    }
-
-    fn unmark_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        self.marked = None;
-        cx.notify();
-    }
-
-    fn replace_text_in_range(
-        &mut self,
-        _: Option<Range<usize>>,
-        text: &str,
-        _: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.marked = None;
-        if !text.is_empty() {
-            if !self.deck.is_editing_text() {
-                // Typing on a selected shape starts editing its text, as in PowerPoint.
-                let _ = self.deck.run("text.edit", json!({}));
-            }
-            if self.deck.is_editing_text() {
-                let _ = self.deck.insert(text);
-            }
-        }
-        self.blink.update(cx, Blink::restart);
-        cx.notify();
-    }
-
-    fn replace_and_mark_text_in_range(
-        &mut self,
-        _: Option<Range<usize>>,
-        text: &str,
-        _: Option<Range<usize>>,
-        _: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.marked = (!text.is_empty() && self.deck.is_editing_text()).then(|| text.to_string());
-        cx.notify();
-    }
-
-    fn bounds_for_range(
-        &mut self,
-        _: Range<usize>,
-        _: Bounds<Pixels>,
-        _: &mut Window,
-        _: &mut Context<Self>,
-    ) -> Option<Bounds<Pixels>> {
-        let [x0, y0, _, y1] = self.deck.overlay().caret?;
-        let b = self.bounds.get();
-        let (w, _) = self.deck.slide_size();
-        let scale = f64::from(f32::from(b.size.width)) / w;
-        Some(Bounds::new(
-            b.origin + point(px((x0 * scale) as f32), px((y0 * scale) as f32)),
-            size(px(2.0), px(((y1 - y0) * scale) as f32)),
-        ))
-    }
-
-    fn character_index_for_point(
-        &mut self,
-        _: Point<Pixels>,
-        _: &mut Window,
-        _: &mut Context<Self>,
-    ) -> Option<usize> {
-        None
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use core::prelude::v1::test;
+    use std::cell::Cell;
+    use std::rc::Rc;
+    use std::time::Duration;
+
+    use ::presentation::Frame;
     use gpui_kit::test::TestWindowExt;
 
     use super::*;
 
-    #[gpui_kit::test]
-    fn only_the_thumbnails_in_view_are_drawn(cx: &mut TestAppContext) {
-        let mut deck = Presentation::new();
-        for _ in 0..59 {
-            deck.run("slide.new", json!({})).unwrap();
+    pub struct Deck<'a> {
+        cx: &'a mut TestAppContext,
+        window: AnyWindowHandle,
+        pub view: Entity<PresentationView>,
+    }
+
+    impl Deck<'_> {
+        pub fn open(deck: Presentation, cx: &mut TestAppContext) -> Deck<'_> {
+            let (window, view) =
+                crate::test_window(cx, |window, cx| PresentationView::new(deck, window, cx));
+            let mut deck = Deck { cx, window, view };
+            deck.step(|_, _| {});
+            deck
         }
-        deck.go(0);
-        let (window, view) =
-            crate::test_window(cx, |window, cx| PresentationView::new(deck, window, cx));
-        cx.update_window(window, |_, window, cx| {
-            window.render_frame(cx);
-            let drawn = view.read(cx).thumbs.len();
-            assert!((1..30).contains(&drawn), "{drawn} thumbnails");
-            view.update(cx, |view, cx| view.go(59, cx));
-            window.render_frame(cx);
-            window.render_frame(cx);
-            let view = view.read(cx);
-            let last = view.deck.slide_key(59).unwrap();
-            assert!(view.thumbs.contains_key(&last));
-            assert!(view.thumbs.len() < 60);
-        })
-        .unwrap();
-    }
 
-    #[gpui_kit::test]
-    fn text_typed_into_a_placeholder_reaches_the_slide(cx: &mut TestAppContext) {
-        let (window, view) = crate::test_window(cx, |window, cx| {
-            PresentationView::new(Presentation::new(), window, cx)
-        });
-        cx.update_window(window, |_, window, cx| {
-            window.render_frame(cx);
-            view.update(cx, |view, cx| {
-                let (w, h) = view.deck.slide_size();
-                view.deck
-                    .pointer(Gesture::DoubleClick, w / 2.0, h * 0.35, false, 4.0);
-                window.focus(&view.focus, cx);
-            });
-            window.render_frame(cx);
-            window.input("Hello", cx);
-            window.press("backspace", cx);
-        })
-        .unwrap();
-        cx.update(|cx| {
-            let view = view.read(cx);
-            assert!(view.deck.is_editing_text());
-            assert!(view.deck.is_dirty());
-            assert!(view.deck.overlay().caret.is_some());
-        });
-    }
-
-    #[gpui_kit::test]
-    fn pointer_coordinates_come_from_where_the_slide_is_drawn(cx: &mut TestAppContext) {
-        let (window, view) = crate::test_window(cx, |window, cx| {
-            PresentationView::new(Presentation::new(), window, cx)
-        });
-        cx.update_window(window, |_, window, cx| window.render_frame(cx))
-            .unwrap();
-        cx.update(|cx| {
-            let view = view.read(cx);
-            // The slide is centred in its area, so the bounds recorded for hit-testing must be too.
-            let (slide, area) = (view.bounds.get(), view.area.get());
-            assert!(slide.size.width > px(0.0));
-            let offset = slide.center() - area.center();
-            assert!(
-                offset.x.abs() < px(1.0) && offset.y.abs() < px(1.0),
-                "{slide:?} in {area:?}"
-            );
-        });
-    }
-
-    #[gpui_kit::test]
-    fn the_input_method_window_follows_the_slide_caret(cx: &mut TestAppContext) {
-        let (window, view) = crate::test_window(cx, |window, cx| {
-            PresentationView::new(Presentation::new(), window, cx)
-        });
-        cx.update_window(window, |_, window, cx| {
-            window.render_frame(cx);
-            view.update(cx, |view, cx| {
-                let (w, h) = view.deck.slide_size();
-                view.deck
-                    .pointer(Gesture::DoubleClick, w / 2.0, h * 0.35, false, 4.0);
-                window.focus(&view.focus, cx);
-            });
-        })
-        .unwrap();
-        let ime = |cx: &mut TestAppContext| {
-            cx.update_window(window, |_, window, cx| {
-                window.render_frame(cx);
-                view.update(cx, |view, cx| {
-                    view.bounds_for_range(0..0, Bounds::default(), window, cx)
+        pub fn step(&mut self, act: impl FnOnce(&mut Window, &mut App)) {
+            self.cx
+                .update_window(self.window, |_, window, cx| {
+                    act(window, cx);
+                    window.render_frame(cx);
                 })
-            })
-            .unwrap()
-            .expect("a caret")
-        };
-        let before = ime(cx);
-        cx.update_window(window, |_, window, cx| window.input("Hello", cx))
-            .unwrap();
-        let after = ime(cx);
-        let slide = cx.update(|cx| view.read(cx).bounds.get());
-        for caret in [before, after] {
-            assert!(slide.contains(&caret.origin), "{caret:?} on {slide:?}");
+                .unwrap()
         }
-        assert_ne!(after.origin.x, before.origin.x, "{before:?} -> {after:?}");
+
+        pub fn press(&mut self, key: &str) {
+            self.step(|window, cx| window.press(key, cx));
+        }
+
+        pub fn input(&mut self, text: &str) {
+            self.step(|window, cx| window.input(text, cx));
+        }
+
+        pub fn resize(&mut self, size: Size<Pixels>) {
+            self.cx.simulate_window_resize(self.window, size);
+        }
+
+        pub fn view<R>(&self, read: impl FnOnce(&PresentationView) -> R) -> R {
+            self.view.read_with(self.cx, |view, _| read(view))
+        }
+
+        pub fn selected(&self) -> Frame {
+            self.view(|view| view.deck.overlay().selected.pop().unwrap())
+        }
+
+        pub fn edit_title(&mut self) {
+            let title = self.view(|view| {
+                let (width, height) = view.deck.slide_size();
+                view.in_window([width / 2.0, height * 0.35])
+            });
+            let double = MouseDownEvent {
+                position: title,
+                click_count: 2,
+                ..Default::default()
+            };
+            self.step(|window, cx| {
+                window.dispatch_event(double.to_platform_input(), cx);
+            });
+            assert!(self.view(|view| view.deck.is_editing_text()));
+        }
+
+        pub fn select_title(&mut self) {
+            self.edit_title();
+            self.press("escape");
+        }
+
+        pub fn title(&mut self) -> String {
+            self.edit_title();
+            self.press("secondary-a");
+            self.press("secondary-c");
+            let copied = self.cx.read_from_clipboard().and_then(|item| item.text());
+            copied.unwrap_or_default()
+        }
+    }
+
+    #[gpui_kit::test]
+    fn keys_by_selection(cx: &mut TestAppContext) {
+        let mut slides = Presentation::new();
+        slides.run("slide.new", json!({})).unwrap();
+        slides.go(0);
+        let mut deck = Deck::open(slides, cx);
+        deck.select_title();
+        let before = deck.selected().handles[0];
+        deck.press("right");
+        assert!(deck.selected().handles[0][0] > before[0]);
+        deck.press("delete");
+        assert!(deck.view(|view| view.deck.overlay().selected.is_empty()));
+        assert_eq!(deck.view(|view| view.deck.current_slide()), 0);
+        deck.press("right");
+        assert_eq!(deck.view(|view| view.deck.current_slide()), 1);
+    }
+
+    #[gpui_kit::test]
+    fn idle_view(cx: &mut TestAppContext) {
+        let mut deck = Deck::open(Presentation::new(), cx);
+        let frames = Rc::new(Cell::new(0));
+        let counted = frames.clone();
+        deck.cx.update(|cx| {
+            cx.observe(&deck.view, move |_, _| counted.set(counted.get() + 1))
+                .detach()
+        });
+        let wait = |deck: &mut Deck| {
+            deck.cx.executor().advance_clock(Duration::from_secs(5));
+            deck.cx.run_until_parked();
+            frames.take()
+        };
+        wait(&mut deck);
+        assert_eq!(wait(&mut deck), 0);
+        deck.edit_title();
+        wait(&mut deck);
+        assert!(wait(&mut deck) > 0, "the caret blinks");
+    }
+
+    #[gpui_kit::test]
+    fn edited_file(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("deck.pptx");
+        Presentation::new().save(&path).unwrap();
+        let mut deck = Deck::open(Presentation::open(&path).unwrap(), cx);
+        deck.edit_title();
+        deck.input("Quarterly review");
+        assert!(deck.view(|view| view.is_dirty()));
+        let view = deck.view.clone();
+        deck.step(|_, cx| view.update(cx, |view, _| view.save(&path)).unwrap());
+        assert!(!deck.view(|view| view.is_dirty()));
+        let mut reopened = Deck::open(Presentation::open(&path).unwrap(), deck.cx);
+        assert_eq!(reopened.title(), "Quarterly review");
     }
 }

@@ -1,5 +1,3 @@
-//! Icons: the component bundle plus the Lucide icons the editors use, and nothing else.
-
 use std::borrow::Cow;
 
 use gpui_kit::assets::{Assets, icon_assets};

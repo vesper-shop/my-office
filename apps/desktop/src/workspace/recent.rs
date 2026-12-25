@@ -12,7 +12,6 @@ pub struct Recent {
 }
 
 impl Recent {
-    /// The list kept in `file`, without the files that are gone.
     pub fn load(file: PathBuf) -> Self {
         let paths: Vec<PathBuf> = std::fs::read(&file)
             .ok()
@@ -48,7 +47,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_newest_files_are_kept_without_repeats() {
+    fn newest_files() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("my-office").join("recent.json");
         let mut recent = Recent::load(file.clone());

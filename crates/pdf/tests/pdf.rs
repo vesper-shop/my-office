@@ -4,7 +4,6 @@ use std::sync::Arc;
 use pdf::{Pdf, Stroke};
 use tempfile::TempDir;
 
-/// A minimal hand-written file is enough to drive the engine.
 const ONE_PAGE: &str = "%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 100]>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n";
 
 fn one_page() -> (TempDir, PathBuf) {
@@ -22,7 +21,7 @@ fn annotations(path: &Path) -> usize {
 }
 
 #[test]
-fn opens_renders_edits_and_saves() {
+fn edited_file() {
     let (dir, path) = one_page();
     let mut pdf = Pdf::open(&path).unwrap();
     assert_eq!(pdf.page_sizes(), vec![(200.0, 100.0)]);
@@ -43,7 +42,26 @@ fn opens_renders_edits_and_saves() {
 }
 
 #[test]
-fn drawn_and_typed_comments_are_kept() {
+fn file_replaced_whole() {
+    let (dir, path) = one_page();
+    let before = dir.path().join("before.pdf");
+    std::fs::hard_link(&path, &before).unwrap();
+    let mut pdf = Pdf::open(&path).unwrap();
+    pdf.duplicate(0).unwrap();
+    pdf.save(&path).unwrap();
+    assert_eq!(Pdf::open(&path).unwrap().page_sizes().len(), 2);
+    assert_eq!(std::fs::read_to_string(&before).unwrap(), ONE_PAGE);
+
+    let mut permissions = std::fs::metadata(&path).unwrap().permissions();
+    permissions.set_readonly(true);
+    std::fs::set_permissions(&path, permissions).unwrap();
+    pdf.duplicate(0).unwrap();
+    assert!(pdf.save(&path).unwrap_err().contains("read-only"));
+    assert!(pdf.is_dirty());
+}
+
+#[test]
+fn drawn_and_typed_comments() {
     let (dir, path) = one_page();
     let mut pdf = Pdf::open(&path).unwrap();
     let blank = pdf.render_page(0, 1.0).unwrap();
@@ -71,7 +89,7 @@ fn drawn_and_typed_comments_are_kept() {
 }
 
 #[test]
-fn text_is_written_in_a_font_that_draws_it() {
+fn fonts_by_script() {
     let (dir, path) = one_page();
     let mut pdf = Pdf::open(&path).unwrap();
     let blank = pdf.render_page(0, 1.0).unwrap();

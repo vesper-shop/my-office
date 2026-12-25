@@ -1,0 +1,127 @@
+name: Release
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  package:
+    name: Package (${{ matrix.name }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Apple Silicon
+            runner: macos-latest
+            target: aarch64-apple-darwin
+          # Built on Apple Silicon too: Intel runners get lost during this build.
+          - name: Intel
+            runner: macos-latest
+            target: x86_64-apple-darwin
+          # The oldest system the AppImage starts on.
+          - name: Linux
+            runner: ubuntu-22.04
+            formats: appimage,deb
+          - name: Windows
+            runner: windows-latest
+            formats: nsis
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Install system libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends --yes \
+            libfontconfig-dev libwayland-dev libx11-xcb-dev libxkbcommon-x11-dev
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Package for macOS
+        if: runner.os == 'macOS'
+        run: |
+          rustup target add ${{ matrix.target }}
+          scripts/bundle-macos.sh --target ${{ matrix.target }} --package
+
+      - name: Provide AppRun
+        if: runner.os == 'Linux'
+        run: install -D apps/desktop/bundle/AppRun ~/.cache/.cargo-packager/AppImage/AppRun-x86_64
+
+      - name: Package for Linux or Windows
+        if: runner.os != 'macOS'
+        run: |
+          cargo install cargo-packager --locked
+          cargo build -p my-office --release
+          cargo packager -p my-office --release --formats ${{ matrix.formats }}
+
+      - name: Upload
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.name }}
+          path: |
+            target/release/bundle/*.dmg
+            target/release/bundle/*.app.tar.gz
+            target/release/bundle/*.AppImage
+            target/release/bundle/*.deb
+            target/release/bundle/*.exe
+          compression-level: 0
+          if-no-files-found: error
+
+  publish:
+    name: Draft release
+    needs: package
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+        working-directory: assets
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Download packages
+        uses: actions/download-artifact@v8
+        with:
+          path: assets
+          merge-multiple: true
+
+      - name: Sign the updates
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' ../apps/desktop/Cargo.toml | head -n 1)
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          while read -r platform format file; do
+            npx --yes @tauri-apps/cli@2.13.1 signer sign --password "" "$file" < /dev/null >&2
+            jq -n --arg platform "$platform" --arg format "$format" --rawfile signature "$file.sig" \
+              --arg url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/v$version/$file" \
+              '{ ($platform): { $url, $format, signature: ($signature | rtrimstr("\n")) } }'
+          done << FILES | jq -s --arg version "$version" '{ $version, platforms: add }' > latest.json
+          macos-aarch64 app Office_${version}_aarch64.app.tar.gz
+          macos-x86_64 app Office_${version}_x86_64.app.tar.gz
+          linux-x86_64 appimage my-office_${version}_x86_64.AppImage
+          windows-x86_64 nsis my-office_${version}_x64-setup.exe
+          FILES
+
+      - name: Create the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NOTES: |
+            | System | File |
+            | --- | --- |
+            | macOS, Apple Silicon | `aarch64.dmg` |
+            | macOS, Intel | `x86_64.dmg` |
+            | Windows | `x64-setup.exe` |
+            | Linux | `x86_64.AppImage`, which updates itself, or `amd64.deb` |
+
+            The packages are not signed with a paid certificate. On macOS, open the app once, then allow it under Privacy & Security → Open Anyway. On Windows, choose More info → Run anyway.
+        run: |
+          gh release create "v$VERSION" --draft --target "$GITHUB_SHA" --title "Office v$VERSION" \
+            --notes "$NOTES" *.dmg *.app.tar.gz *.AppImage *.deb *.exe latest.json

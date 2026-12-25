@@ -1,5 +1,3 @@
-//! The four editors behind one file-tab contract, and the toolbar and status bar they share.
-
 use std::path::{Path, PathBuf};
 
 use gpui_kit::assets::IconName;
@@ -65,7 +63,6 @@ impl Kind {
         }
     }
 
-    /// The format a new file of this kind is saved in.
     pub fn extension(self) -> &'static str {
         match self {
             Kind::Document => "docx",
@@ -81,6 +78,8 @@ pub trait FileView: Render + Focusable {
     fn is_dirty(&self) -> bool;
     fn save(&mut self, path: &Path) -> Result<(), String>;
     fn zoom(&mut self, direction: i32, window: &mut Window, cx: &mut Context<Self>);
+    /// Another tab came to the front: frees what only a visible view needs.
+    fn hide(&mut self) {}
 }
 
 #[derive(Clone)]
@@ -91,7 +90,6 @@ pub enum Editor {
     Pdf(Entity<PdfView>),
 }
 
-/// Runs `$body` with `$view` bound to the editor's entity, whatever its kind.
 macro_rules! each {
     ($editor:expr, $view:ident => $body:expr) => {
         match $editor {
@@ -157,6 +155,20 @@ impl Editor {
         each!(self, view => view.read(cx).path())
     }
 
+    /// Where saving writes without asking: nowhere for a format that the engine only reads.
+    pub fn target(&self, cx: &App) -> Option<PathBuf> {
+        let read_only = match self.kind() {
+            Kind::Document => ::document::READ_ONLY,
+            Kind::Spreadsheet => ::spreadsheet::READ_ONLY,
+            Kind::Presentation => ::presentation::READ_ONLY,
+            Kind::Pdf => &[],
+        };
+        self.path(cx).filter(|path| {
+            let extension = path.extension().unwrap_or_default().to_string_lossy();
+            !read_only.contains(&extension.to_ascii_lowercase().as_str())
+        })
+    }
+
     pub fn is_dirty(&self, cx: &App) -> bool {
         each!(self, view => view.read(cx).is_dirty())
     }
@@ -188,6 +200,10 @@ impl Editor {
         each!(self, view => window.focus(&view.focus_handle(cx), cx))
     }
 
+    pub fn hide(&self, cx: &mut App) {
+        each!(self, view => view.update(cx, |view, _| view.hide()))
+    }
+
     pub fn view(&self) -> AnyView {
         each!(self, view => view.clone().into())
     }
@@ -211,7 +227,6 @@ pub fn tool(id: &'static str, icon: IconName, tooltip: &'static str) -> Button {
     Button::new(id).icon(icon).ghost().small().tooltip(tooltip)
 }
 
-/// A toolbar toggle that shows whether its formatting is on.
 pub fn toggle(id: &'static str, icon: IconName, tooltip: &'static str, on: bool) -> Button {
     tool(id, icon, tooltip).selected(on)
 }
@@ -220,7 +235,6 @@ pub fn separator(cx: &App) -> Div {
     div().mx_1p5().w_px().h(px(18.0)).bg(cx.theme().border)
 }
 
-/// The line of facts below an editor (page, selection, zoom).
 pub fn status_bar(cx: &App) -> Div {
     div()
         .flex()
@@ -244,7 +258,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn extensions_choose_the_engine() {
+    fn engine_by_extension() {
         let kind = |name: &str| Kind::of(Path::new(name));
         assert_eq!(kind("a.DOCX"), Some(Kind::Document));
         assert_eq!(kind("notes.txt"), Some(Kind::Document));

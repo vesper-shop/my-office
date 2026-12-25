@@ -15,7 +15,6 @@ pub const EXTENSIONS: &[&str] = &["pdf"];
 /// Size of typed text, in points.
 pub const TEXT_SIZE: f64 = 12.0;
 
-/// Freehand marks drawn on a page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stroke {
     Highlight,
@@ -78,7 +77,11 @@ impl Pdf {
         self.session
             .check_save(self.id, &bytes)
             .map_err(|e| e.to_string())?;
-        std::fs::write(path, bytes.as_slice()).map_err(|e| format!("{}: {e}", path.display()))?;
+        // Replacing a file asks only for its folder's permission.
+        if std::fs::metadata(path).is_ok_and(|file| file.permissions().readonly()) {
+            return Err(format!("{}: the file is read-only", path.display()));
+        }
+        craft_atomic::atomic_write(path, &bytes).map_err(|e| format!("{}: {e}", path.display()))?;
         self.session
             .mark_saved(self.id, bytes, Some(path.to_string_lossy().into_owned()))
             .map_err(|e| e.to_string())

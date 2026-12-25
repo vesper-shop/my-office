@@ -4,7 +4,6 @@
 use gpui_kit::{App, ClipboardItem};
 use serde_json::Value;
 
-/// Runs a command, carrying text to and from the system clipboard for the clipboard commands.
 pub fn run<E>(
     id: &str,
     mut params: Value,

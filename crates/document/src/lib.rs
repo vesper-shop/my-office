@@ -13,6 +13,7 @@ use wordcraft_engine::Session;
 use wordcraft_render::RenderOptions;
 
 pub use wordcraft_engine::io::OPEN_EXTS as EXTENSIONS;
+pub const READ_ONLY: &[&str] = &["doc", "dot"];
 
 /// A rectangle on one page, in page points.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -24,7 +25,6 @@ pub struct PageRect {
     pub height: f32,
 }
 
-/// Character formatting at the selection.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Format {
     pub bold: bool,
@@ -51,6 +51,8 @@ impl Document {
     pub fn open(path: &Path) -> Result<Self, String> {
         let mut document = Self::new();
         document.run("file.open", json!({ "path": path.to_string_lossy() }))?;
+        // Laid out here, off the main thread: it takes far longer than reading.
+        document.session.layout();
         Ok(document)
     }
 
@@ -67,7 +69,6 @@ impl Document {
         self.session.dirty
     }
 
-    /// The body as plain text, paragraphs on their own lines.
     pub fn text(&self) -> String {
         let bytes =
             wordcraft_engine::io::save_bytes("text.txt", &self.session.doc).unwrap_or_default();
@@ -142,7 +143,6 @@ impl Document {
             .collect()
     }
 
-    /// Places the caret at a point on a page; `extend` grows the selection instead.
     pub fn place(&mut self, page: usize, x: f32, y: f32, extend: bool) {
         // A point between paragraphs has no text under it; the caret stays where it was.
         let _ = self.run(
@@ -171,7 +171,7 @@ impl Document {
         }
     }
 
-    /// Default shortcuts as the engine declares them (`Mod+B`), with their command ids.
+    /// Shortcuts as the engine writes them (`Mod+B`), with their command ids.
     pub fn shortcuts() -> Vec<(&'static str, &'static str)> {
         let registry = wordcraft_engine::cmd::registry();
         registry
@@ -181,9 +181,31 @@ impl Document {
                 spec.shortcut
                     .split(" / ")
                     .filter(|s| !s.is_empty())
+                    .filter_map(|s| {
+                        if cfg!(target_os = "macos") {
+                            Some(s)
+                        } else {
+                            word_arrows(s)
+                        }
+                    })
                     .map(move |s| (s, spec.id))
             })
             .collect()
+    }
+}
+
+/// The engine's arrow keys are those of macOS. Elsewhere Word passes words with Ctrl, and moves
+/// paragraphs with Alt+Shift.
+fn word_arrows(shortcut: &'static str) -> Option<&'static str> {
+    match shortcut {
+        "Mod+Left" | "Mod+Right" => None,
+        "Alt+Left" => Some("Mod+Left"),
+        "Alt+Right" => Some("Mod+Right"),
+        "Ctrl+Shift+Left" => Some("Alt+Shift+Left"),
+        "Ctrl+Shift+Right" => Some("Alt+Shift+Right"),
+        "Ctrl+Shift+Up" => Some("Alt+Shift+Up"),
+        "Ctrl+Shift+Down" => Some("Alt+Shift+Down"),
+        _ => Some(shortcut),
     }
 }
 

@@ -3,16 +3,17 @@
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
-use ::document::{Document, Format};
+use ::document::{Document, Format, PageRect};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use image::RgbaImage;
 use serde_json::{Value, json};
 
 use super::caret::Blink;
 use super::keys::Shortcuts;
-use super::pages::{Pages, page_rect};
+use super::pages::{PageView, Pages, page_list, page_rect};
 use super::{FileView, canvas_color, separator, status_bar, toggle, tool, toolbar};
 
 pub struct DocumentView {
@@ -23,6 +24,7 @@ pub struct DocumentView {
     /// Input-method composition not yet committed to the document.
     marked: Option<String>,
     selecting: bool,
+    selection: Vec<PageRect>,
     format: Format,
     blink: Entity<Blink>,
 }
@@ -38,6 +40,7 @@ impl DocumentView {
             keys: Shortcuts::new(Document::shortcuts()),
             marked: None,
             selecting: false,
+            selection: Vec::new(),
             format: Format::default(),
             blink,
         };
@@ -51,22 +54,27 @@ impl DocumentView {
         }
     }
 
-    /// After any change: refresh the toolbar state and keep the caret in view.
     fn edited(&mut self, cx: &mut Context<Self>) {
         self.blink.update(cx, Blink::restart);
         self.format = self.doc.format();
-        if let Some(caret) = self.doc.caret() {
-            self.pages.reveal(caret.page);
+        if let Some(c) = self.doc.caret() {
+            self.pages.reveal(c.page, c.x, c.y, c.width, c.height);
         }
         cx.notify();
     }
 
     fn on_key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
-        let Some(id) = self.keys.command(&event.keystroke) else {
+        let keystroke = &event.keystroke;
+        let Some((id, params)) = self
+            .keys
+            .command(keystroke)
+            .map(|id| (id, json!({})))
+            .or_else(|| Some((self.keys.extension(keystroke)?, json!({ "extend": true }))))
+        else {
             return;
         };
         cx.stop_propagation();
-        self.run(id, json!({}), cx);
+        self.run(id, params, cx);
     }
 
     fn on_mouse_down(
@@ -80,10 +88,11 @@ impl DocumentView {
             return;
         };
         self.doc.place(page, x, y, event.modifiers.shift);
+        self.selecting = event.click_count == 1;
         match event.click_count {
             2 => _ = self.doc.run("select.word", json!({})),
             3 => _ = self.doc.run("select.paragraph", json!({})),
-            _ => self.selecting = true,
+            _ => {}
         }
         self.edited(cx);
     }
@@ -152,19 +161,28 @@ impl DocumentView {
                     .child(f.style.clone()),
             )
     }
+}
 
-    fn render_page(
+impl PageView for DocumentView {
+    fn pages(&mut self) -> &mut Pages {
+        &mut self.pages
+    }
+
+    fn page_image(&mut self, page: usize, scale: f32) -> Option<RgbaImage> {
+        self.doc.render_page(page, scale)
+    }
+
+    fn page_overlay(
         &mut self,
-        index: usize,
+        page: usize,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> Vec<AnyElement> {
         let scale = self.pages.px_per_pt();
         let mut overlay: Vec<AnyElement> = self
-            .doc
-            .selection()
-            .into_iter()
-            .filter(|r| r.page == index)
+            .selection
+            .iter()
+            .filter(|r| r.page == page)
             .map(|r| {
                 page_rect(r.x, r.y, r.width, r.height, scale)
                     .bg(cx.theme().selection)
@@ -172,7 +190,7 @@ impl DocumentView {
             })
             .collect();
         if self.focus.is_focused(window)
-            && let Some(caret) = self.doc.caret().filter(|c| c.page == index)
+            && let Some(caret) = self.doc.caret().filter(|c| c.page == page)
         {
             let rect = page_rect(caret.x, caret.y, caret.width, caret.height, scale);
             overlay.push(match &self.marked {
@@ -191,25 +209,16 @@ impl DocumentView {
                     .into_any_element(),
             });
         }
-        let doc = &mut self.doc;
-        self.pages.page(
-            index,
-            window,
-            |raster_scale| doc.render_page(index, raster_scale),
-            overlay,
-        )
+        overlay
     }
 }
 
 impl Render for DocumentView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (id, rev) = self.doc.revision();
-        self.pages.sync(
-            id.wrapping_mul(31).wrapping_add(rev),
-            self.doc.page_sizes(),
-            window,
-            cx,
-        );
+        self.pages
+            .sync(id.wrapping_mul(31).wrapping_add(rev), self.doc.page_sizes());
+        self.selection = self.doc.selection();
         let status = format!(
             "Page {} of {}",
             self.pages.current() + 1,
@@ -234,9 +243,7 @@ impl Render for DocumentView {
                     .cursor(CursorStyle::IBeam)
                     .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
                     .on_mouse_move(cx.listener(Self::on_mouse_move))
-                    .child(
-                        list(self.pages.list.clone(), cx.processor(Self::render_page)).size_full(),
-                    )
+                    .child(page_list(&self.pages, cx))
                     .child(
                         canvas(
                             |_, _, _| {},
@@ -280,9 +287,13 @@ impl FileView for DocumentView {
         self.doc.save(path)
     }
 
-    fn zoom(&mut self, direction: i32, window: &mut Window, cx: &mut Context<Self>) {
-        self.pages.step_zoom(direction, window, cx);
+    fn zoom(&mut self, direction: i32, _: &mut Window, cx: &mut Context<Self>) {
+        self.pages.step_zoom(direction);
         cx.notify();
+    }
+
+    fn hide(&mut self) {
+        self.pages.hide();
     }
 }
 
@@ -316,9 +327,11 @@ impl EntityInputHandler for DocumentView {
         self.marked.as_ref().map(|m| 0..m.encode_utf16().count())
     }
 
-    fn unmark_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        self.marked = None;
-        cx.notify();
+    /// The platform ends a composition, as when the input source changes: its text stays.
+    fn unmark_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(text) = self.marked.take() {
+            self.replace_text_in_range(None, &text, window, cx);
+        }
     }
 
     fn replace_text_in_range(
@@ -377,7 +390,7 @@ mod tests {
     use super::*;
 
     #[gpui_kit::test]
-    fn typing_and_shortcuts_reach_the_engine(cx: &mut TestAppContext) {
+    fn typing_and_shortcuts(cx: &mut TestAppContext) {
         let (window, view) = crate::test_window(cx, |window, cx| {
             DocumentView::new(Document::new(), window, cx)
         });
@@ -404,7 +417,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn copy_and_paste_go_through_the_system_clipboard(cx: &mut TestAppContext) {
+    fn system_clipboard(cx: &mut TestAppContext) {
         let (window, view) = crate::test_window(cx, |window, cx| {
             DocumentView::new(Document::new(), window, cx)
         });
@@ -435,15 +448,18 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn the_caret_blinks_and_typing_shows_it(cx: &mut TestAppContext) {
+    fn caret_blink(cx: &mut TestAppContext) {
         let (window, view) = crate::test_window(cx, |window, cx| {
             DocumentView::new(Document::new(), window, cx)
         });
         let interval = cx.update(|cx| cx.theme().cursor_blink.interval()).unwrap();
         let visible =
             |cx: &mut TestAppContext| cx.update(|cx| view.read(cx).blink.read(cx).visible());
-        cx.update_window(window, |_, window, cx| window.render_frame(cx))
-            .unwrap();
+        cx.update_window(window, |_, window, cx| {
+            window.activate_window();
+            window.render_frame(cx);
+        })
+        .unwrap();
         assert!(visible(cx));
         cx.executor().advance_clock(interval);
         cx.run_until_parked();
@@ -454,7 +470,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn clicks_are_measured_from_where_the_page_is_drawn(cx: &mut TestAppContext) {
+    fn click_position(cx: &mut TestAppContext) {
         let (window, view) = crate::test_window(cx, |window, cx| {
             DocumentView::new(Document::new(), window, cx)
         });
@@ -473,7 +489,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn the_input_method_window_follows_the_caret(cx: &mut TestAppContext) {
+    fn input_method_window(cx: &mut TestAppContext) {
         let (window, view) = crate::test_window(cx, |window, cx| {
             DocumentView::new(Document::new(), window, cx)
         });
@@ -510,5 +526,218 @@ mod tests {
             "{before:?} -> {after:?}"
         );
         assert_eq!(after.origin.y, before.origin.y);
+    }
+
+    fn paged(cx: &mut TestAppContext, count: usize) -> (AnyWindowHandle, Entity<DocumentView>) {
+        let mut doc = Document::new();
+        for page in 1..=count {
+            doc.insert(&format!("Page {page}")).unwrap();
+            if page < count {
+                doc.run("text.pageBreak", json!({})).unwrap();
+            }
+        }
+        let (window, view) =
+            crate::test_window(cx, |window, cx| DocumentView::new(doc, window, cx));
+        step(cx, window, |window, cx| window.render_frame(cx));
+        (window, view)
+    }
+
+    fn step(
+        cx: &mut TestAppContext,
+        window: AnyWindowHandle,
+        act: impl FnOnce(&mut Window, &mut App),
+    ) {
+        cx.update_window(window, |_, window, cx| {
+            act(window, cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+    }
+
+    fn wheel(cx: &mut TestAppContext, window: AnyWindowHandle, x: f32, y: f32) {
+        step(cx, window, |window, cx| {
+            let scroll = ScrollEvent {
+                position: window.bounds().size.center(),
+                delta: ScrollDelta::Pixels(point(px(x), px(y))),
+                ..Default::default()
+            };
+            window.dispatch_event(PlatformInput::Scroll(scroll), cx);
+        });
+    }
+
+    fn text(cx: &mut TestAppContext, view: &Entity<DocumentView>) -> String {
+        cx.update(|cx| view.read(cx).doc.text()).trim_end().into()
+    }
+
+    fn caret(
+        cx: &mut TestAppContext,
+        window: AnyWindowHandle,
+        view: &Entity<DocumentView>,
+    ) -> (usize, Bounds<Pixels>) {
+        let (page, caret) = cx.update(|cx| {
+            view.update(cx, |view, _| {
+                let c = view.doc.caret().unwrap();
+                let place = view.pages.window_rect(c.page, c.x, c.y, c.width, c.height);
+                (c.page, place.unwrap())
+            })
+        });
+        step(cx, window, |window, _| {
+            let bottom = window.viewport_size().height - px(30.0);
+            assert!(
+                caret.top() >= px(40.0) && caret.bottom() <= bottom,
+                "{caret:?} is out of view"
+            );
+        });
+        (page, caret)
+    }
+
+    #[gpui_kit::test]
+    fn shift_selection(cx: &mut TestAppContext) {
+        let (window, view) = paged(cx, 1);
+        let word = if cfg!(target_os = "macos") {
+            "alt-shift-left"
+        } else {
+            "ctrl-shift-left"
+        };
+        step(cx, window, |window, cx| window.press(word, cx));
+        step(cx, window, |window, cx| window.input("one", cx));
+        assert_eq!(text(cx, &view), "Page one");
+    }
+
+    #[gpui_kit::test]
+    fn tab_key(cx: &mut TestAppContext) {
+        let (window, view) = paged(cx, 1);
+        step(cx, window, |window, cx| window.press("tab", cx));
+        step(cx, window, |window, cx| window.input("end", cx));
+        assert_eq!(text(cx, &view), "Page 1\tend");
+    }
+
+    #[gpui_kit::test]
+    fn composition_ended_by_the_platform(cx: &mut TestAppContext) {
+        let (window, view) = paged(cx, 1);
+        step(cx, window, |window, cx| {
+            view.update(cx, |view, cx| {
+                view.replace_and_mark_text_in_range(None, "你好", None, window, cx);
+                view.unmark_text(window, cx);
+            })
+        });
+        assert_eq!(text(cx, &view), "Page 1你好");
+    }
+
+    #[gpui_kit::test]
+    fn drifting_double_click(cx: &mut TestAppContext) {
+        let (window, view) = paged(cx, 1);
+        let word = caret(cx, window, &view).1.origin + point(px(-45.0), px(5.0));
+        step(cx, window, |window, cx| {
+            for click_count in [1, 2] {
+                let press = MouseDownEvent {
+                    position: word,
+                    click_count,
+                    ..Default::default()
+                };
+                window.dispatch_event(PlatformInput::MouseDown(press), cx);
+            }
+            let drift = MouseMoveEvent {
+                position: word + point(px(1.0), px(0.0)),
+                pressed_button: Some(MouseButton::Left),
+                ..Default::default()
+            };
+            window.dispatch_event(PlatformInput::MouseMove(drift), cx);
+        });
+        step(cx, window, |window, cx| window.input("Sheet ", cx));
+        assert_eq!(text(cx, &view), "Sheet 1");
+    }
+
+    #[gpui_kit::test]
+    fn caret_in_view(cx: &mut TestAppContext) {
+        let (window, view) = paged(cx, 6);
+        step(cx, window, |window, cx| window.press("home", cx));
+        assert_eq!(caret(cx, window, &view).0, 5);
+        for page in 6..9 {
+            step(cx, window, |window, cx| {
+                view.update(cx, |view, cx| view.run("text.pageBreak", json!({}), cx));
+                window.render_frame(cx);
+            });
+            assert_eq!(caret(cx, window, &view).0, page);
+        }
+        for _ in 0..4 {
+            step(cx, window, |window, cx| window.press("pageup", cx));
+            caret(cx, window, &view);
+        }
+    }
+
+    #[gpui_kit::test]
+    fn scroll_position_while_typing(cx: &mut TestAppContext) {
+        let (window, view) = paged(cx, 6);
+        step(cx, window, |window, cx| window.press("home", cx));
+        wheel(cx, window, 0.0, -100.0);
+        let before = caret(cx, window, &view).1;
+        step(cx, window, |window, cx| window.input("X", cx));
+        let after = caret(cx, window, &view).1;
+        assert!((after.top() - before.top()).abs() < px(1.0));
+    }
+
+    #[gpui_kit::test]
+    fn click_position_after_scrolling(cx: &mut TestAppContext) {
+        let (window, view) = paged(cx, 12);
+        for _ in 0..8 {
+            wheel(cx, window, 0.0, -700.0);
+            step(cx, window, |window, cx| {
+                let at = window.bounds().size.center();
+                let pages = &view.read(cx).pages;
+                if let Some((page, x, y)) = pages.hit(at) {
+                    let place = pages.window_rect(page, x, y, 0.0, 0.0).unwrap().origin;
+                    assert!((place - at).magnitude() < 1.0);
+                    assert!(page.abs_diff(pages.current()) <= 1);
+                }
+            });
+        }
+        assert!(cx.update(|cx| view.read(cx).pages.current()) > 4);
+    }
+
+    #[gpui_kit::test]
+    fn place_after_zooming(cx: &mut TestAppContext) {
+        let (window, view) = paged(cx, 8);
+        wheel(cx, window, 0.0, -5000.0);
+        let middle = |cx: &mut TestAppContext| {
+            let at = cx
+                .update_window(window, |_, window, _| window.bounds().size.center())
+                .unwrap();
+            cx.update(|cx| view.read(cx).pages.hit(at)).unwrap()
+        };
+        let (page, _, y) = middle(cx);
+        assert!(page > 0);
+        for direction in [1, 1, 1, -1] {
+            step(cx, window, |window, cx| {
+                view.update(cx, |view, cx| view.zoom(direction, window, cx))
+            });
+            let zoomed = middle(cx);
+            assert_eq!(zoomed.0, page);
+            assert!((zoomed.2 - y).abs() < 30.0, "{y} -> {}", zoomed.2);
+        }
+    }
+
+    #[gpui_kit::test]
+    fn page_wider_than_the_window(cx: &mut TestAppContext) {
+        let (window, view) = paged(cx, 1);
+        step(cx, window, |window, cx| {
+            view.update(cx, |view, cx| (0..8).for_each(|_| view.zoom(1, window, cx)))
+        });
+        let page = |cx: &mut TestAppContext| {
+            cx.update(|cx| {
+                view.update(cx, |view, _| {
+                    let (w, h) = view.doc.page_sizes()[0];
+                    view.pages.window_rect(0, 0.0, 0.0, w, h).unwrap()
+                })
+            })
+        };
+        let width = cx
+            .update_window(window, |_, window, _| window.viewport_size().width)
+            .unwrap();
+        assert!(page(cx).size.width > width);
+        wheel(cx, window, 5000.0, 0.0);
+        assert!(page(cx).left() >= px(0.0));
+        wheel(cx, window, -5000.0, 0.0);
+        assert!(page(cx).right() <= width);
     }
 }

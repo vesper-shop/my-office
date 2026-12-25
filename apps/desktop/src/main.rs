@@ -1,17 +1,18 @@
-//! Office: one window for documents, spreadsheets, presentations and PDF on the Craft engines.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod actions;
 mod assets;
 mod editor;
 #[cfg(feature = "snapshot")]
 mod snapshot;
 mod theme;
+mod update;
 mod workspace;
 
 use std::path::PathBuf;
 
 use gpui_kit::component::{Theme, TitleBar};
 use gpui_kit::*;
-
 use url::Url;
 
 use crate::workspace::{Recent, Workspace};
@@ -34,7 +35,7 @@ fn main() {
     app.run(move |cx| {
         gpui_kit::init(cx);
         theme::init(cx);
-        workspace::init(cx);
+        actions::init(cx);
         let titlebar = TitlebarOptions {
             traffic_light_position: Some(point(px(13.0), px(13.0))),
             ..TitleBar::title_bar_options()
@@ -47,6 +48,7 @@ fn main() {
                 cx,
             )),
             window_min_size: Some(size(px(720.0), px(480.0))),
+            app_id: Some(env!("CARGO_PKG_NAME").into()),
             ..TitleBar::window_options()
         };
         let opened = gpui_kit::open_window(options, cx, move |window, cx| {
@@ -75,6 +77,7 @@ fn main() {
                     return cx.update(|cx| cx.quit());
                 }
             };
+            cx.update(|cx| update::init(&workspace, cx));
             #[cfg(feature = "snapshot")]
             cx.update(|cx| snapshot::schedule(window, cx));
             while let Ok(paths) = requests.recv().await {
@@ -89,7 +92,6 @@ fn main() {
     });
 }
 
-/// A headless window holding one focused view, with the app's key bindings installed.
 #[cfg(test)]
 fn test_window<V: Focusable + Render>(
     cx: &mut TestAppContext,
@@ -98,7 +100,7 @@ fn test_window<V: Focusable + Render>(
     let opened = cx.update(|cx| {
         gpui_kit::init(cx);
         theme::init(cx);
-        workspace::init(cx);
+        actions::init(cx);
         gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
             cx.new(|cx| build(window, cx))
         })

@@ -7,14 +7,31 @@ on:
     branches: [main]
 
 jobs:
-  rust:
-    name: Rust
-    # Arm runners are so scarce that most runs were cancelled before one was free.
-    runs-on: macos-26-intel
+  check:
+    name: Check (${{ matrix.name }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Arm runners are so scarce that most runs were cancelled before one was free.
+          - name: macOS
+            runner: macos-26-intel
+          - name: Linux
+            runner: ubuntu-latest
+          - name: Windows
+            runner: windows-latest
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
+
+      - name: Install system libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends --yes \
+            libfontconfig-dev libwayland-dev libx11-xcb-dev libxkbcommon-x11-dev
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable

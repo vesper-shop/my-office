@@ -1,6 +1,5 @@
-//! Development aid behind the `snapshot` feature: once the first files have settled, renders the
-//! window offscreen in both palettes to `$OFFICE_SNAPSHOT-light.png` and `-dark.png`, then quits.
-//! No screen access needed.
+//! Renders the window offscreen to `$OFFICE_SNAPSHOT-light.png` and `-dark.png`, which needs no
+//! screen access.
 
 use std::time::Duration;
 

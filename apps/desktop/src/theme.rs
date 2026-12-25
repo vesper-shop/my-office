@@ -1,5 +1,3 @@
-//! Office's light and dark palettes, laid over GPUI Kit's default theme.
-
 use gpui_kit::App;
 use gpui_kit::component::{Theme, ThemeRegistry};
 
@@ -29,7 +27,7 @@ mod tests {
     use gpui_kit::component::ThemeSet;
 
     #[test]
-    fn both_palettes_parse() {
+    fn palettes() {
         let set: ThemeSet = serde_json::from_str(super::THEMES).unwrap();
         let names: Vec<_> = set.themes.iter().map(|t| t.name.to_string()).collect();
         assert_eq!(names, ["Office Light", "Office Dark"]);

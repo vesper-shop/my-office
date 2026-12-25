@@ -1,0 +1,3 @@
+#!/bin/sh
+# The usual AppRun sets variables such as PYTHONHOME, which every program started from here would inherit.
+exec "$(dirname "$(readlink -f "$0")")/usr/bin/my-office" "$@"

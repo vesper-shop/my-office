@@ -75,7 +75,6 @@
 				<string>org.openxmlformats.presentationml.presentation</string>
 				<string>org.openxmlformats.presentationml.presentation.macroenabled</string>
 				<string>com.microsoft.powerpoint.ppt</string>
-				<string>org.oasis-open.opendocument.presentation</string>
 			</array>
 		</dict>
 		<dict>
