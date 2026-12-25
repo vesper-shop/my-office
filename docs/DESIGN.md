@@ -4,7 +4,8 @@ Content first: the page, sheet or slide carries the weight; the chrome stays neu
 
 ## Layout
 
-- **Title bar:** file tabs; `+` opens a menu of blank files and Open…. A dirty tab shows a dot.
+- **Title bar:** file tabs, which scroll when they outgrow it; the arrow lists them all. `+` opens a
+  menu of blank files and Open…. A dirty tab shows a dot, and a spinner shows files being read.
 - **Toolbar:** one row of icon buttons per editor. No ribbon; the system menu bar holds the rest.
 - **Canvas:** pages and slides on a light grey background; sheets fill the area.
 - **Status bar:** position, messages, zoom.
@@ -23,5 +24,5 @@ document's own colors. Icons are Lucide; `assets.rs` lists the ones in use.
 - Input methods compose at the caret. The caret blinks only while its editor has focus.
 - Cells are edited in place; the formula bar mirrors them.
 - Selected shapes show resize and rotation handles.
-- PDF tools: Select, Highlight, Draw, Add text. Text the standard fonts can't draw asks for a font.
+- PDF tools: Select, Highlight, Draw, Add text. Text beyond Latin, Greek and Cyrillic asks for a font.
 - Zoom scales pages and sheets; slides always fit the window.

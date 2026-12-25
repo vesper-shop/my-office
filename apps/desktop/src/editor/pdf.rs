@@ -470,7 +470,7 @@ mod tests {
         step(cx, &|window, cx| window.click("text", cx));
         let at = on_page(cx, 40.0, 60.0);
         step(cx, &move |window, cx| window.drag(at, at, cx));
-        step(cx, &|window, cx| window.input("Привет", cx));
+        step(cx, &|window, cx| window.input("你好", cx));
         step(cx, &|window, cx| window.press("enter", cx));
         assert!(cx.update(|cx| view.read(cx).refused.is_some()));
         let font = dir.join("Inter.ttf");
@@ -478,8 +478,8 @@ mod tests {
         cx.update(|cx| view.update(cx, |view, cx| view.use_font(&font, cx)));
         cx.update(|cx| {
             let view = view.read(cx);
-            assert!(view.refused.is_none(), "{:?}", view.error);
-            assert!(view.error.is_none());
+            assert!(view.refused.is_some(), "Inter has no Chinese either");
+            assert!(view.error.is_some());
         });
         std::fs::remove_dir_all(dir).unwrap();
     }

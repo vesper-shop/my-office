@@ -103,45 +103,45 @@ macro_rules! each {
     };
 }
 
-impl Editor {
-    pub fn new(kind: Kind, window: &mut Window, cx: &mut App) -> Option<Editor> {
-        Some(match kind {
-            Kind::Document => Editor::Document(
-                cx.new(|cx| DocumentView::new(::document::Document::new(), window, cx)),
-            ),
-            Kind::Spreadsheet => Editor::Spreadsheet(
-                cx.new(|cx| SpreadsheetView::new(::spreadsheet::Workbook::new(), window, cx)),
-            ),
-            Kind::Presentation => {
-                Editor::Presentation(cx.new(|cx| {
-                    PresentationView::new(::presentation::Presentation::new(), window, cx)
-                }))
-            }
-            Kind::Pdf => return None,
-        })
-    }
+/// A file's contents without a view, so it can be read off the main thread.
+pub enum File {
+    Document(Box<::document::Document>),
+    Spreadsheet(Box<::spreadsheet::Workbook>),
+    Presentation(Box<::presentation::Presentation>),
+    Pdf(Box<::pdf::Pdf>),
+}
 
-    pub fn open(path: &Path, window: &mut Window, cx: &mut App) -> Result<Editor, String> {
-        let kind = Kind::of(path)
-            .ok_or_else(|| format!("{} is not a format Office opens", path.display()))?;
-        Ok(match kind {
-            Kind::Document => {
-                let doc = ::document::Document::open(path)?;
-                Editor::Document(cx.new(|cx| DocumentView::new(doc, window, cx)))
+impl File {
+    pub fn read(path: &Path) -> Result<File, String> {
+        match Kind::of(path) {
+            Some(Kind::Document) => {
+                ::document::Document::open(path).map(|doc| File::Document(Box::new(doc)))
             }
-            Kind::Spreadsheet => {
-                let book = ::spreadsheet::Workbook::open(path)?;
-                Editor::Spreadsheet(cx.new(|cx| SpreadsheetView::new(book, window, cx)))
+            Some(Kind::Spreadsheet) => {
+                ::spreadsheet::Workbook::open(path).map(|book| File::Spreadsheet(Box::new(book)))
             }
-            Kind::Presentation => {
-                let deck = ::presentation::Presentation::open(path)?;
-                Editor::Presentation(cx.new(|cx| PresentationView::new(deck, window, cx)))
+            Some(Kind::Presentation) => ::presentation::Presentation::open(path)
+                .map(|deck| File::Presentation(Box::new(deck))),
+            Some(Kind::Pdf) => ::pdf::Pdf::open(path).map(|pdf| File::Pdf(Box::new(pdf))),
+            None => Err(format!("{} is not a format Office opens", path.display())),
+        }
+    }
+}
+
+impl Editor {
+    pub fn new(file: File, window: &mut Window, cx: &mut App) -> Editor {
+        match file {
+            File::Document(doc) => {
+                Editor::Document(cx.new(|cx| DocumentView::new(*doc, window, cx)))
             }
-            Kind::Pdf => {
-                let pdf = ::pdf::Pdf::open(path)?;
-                Editor::Pdf(cx.new(|cx| PdfView::new(pdf, window, cx)))
+            File::Spreadsheet(book) => {
+                Editor::Spreadsheet(cx.new(|cx| SpreadsheetView::new(*book, window, cx)))
             }
-        })
+            File::Presentation(deck) => {
+                Editor::Presentation(cx.new(|cx| PresentationView::new(*deck, window, cx)))
+            }
+            File::Pdf(pdf) => Editor::Pdf(cx.new(|cx| PdfView::new(*pdf, window, cx))),
+        }
     }
 
     pub fn kind(&self) -> Kind {

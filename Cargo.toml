@@ -8,13 +8,13 @@ rust-version = "1.95"
 
 [workspace.dependencies]
 # Engines: pinned upstream heads. Upgrade one at a time and re-run the engine smoke tests.
-wordcraft-engine = { git = "https://github.com/storytold/wordcraft", rev = "2d9790c3743bd565f8708f85b448b69c93a739bd" }
-wordcraft-render = { git = "https://github.com/storytold/wordcraft", rev = "2d9790c3743bd565f8708f85b448b69c93a739bd" }
-gridcraft-engine = { git = "https://github.com/storytold/gridcraft", rev = "31f1ad07f451d7766c7272329781d55462870bbd" }
-deckcraft-engine = { git = "https://github.com/storytold/deckcraft", rev = "352ecf87b7ad492cb793f392f4118959e858c283" }
-pdfcraft-engine = { git = "https://github.com/storytold/pdfcraft", rev = "aac23fb4d8133625700ee288351f1a4f256b897a" }
-pdfcraft-fonts = { git = "https://github.com/storytold/pdfcraft", rev = "aac23fb4d8133625700ee288351f1a4f256b897a" }
-pdfcraft-render = { git = "https://github.com/storytold/pdfcraft", rev = "aac23fb4d8133625700ee288351f1a4f256b897a" }
+wordcraft-engine = { git = "https://github.com/storytold/wordcraft", rev = "e059dd7ec2d5477a367195d7789ad085a39a8368" }
+wordcraft-render = { git = "https://github.com/storytold/wordcraft", rev = "e059dd7ec2d5477a367195d7789ad085a39a8368" }
+gridcraft-engine = { git = "https://github.com/storytold/gridcraft", rev = "c69c968a3e53e4b52e2030fbda79f2b47fd29e51" }
+deckcraft-engine = { git = "https://github.com/storytold/deckcraft", rev = "85ace087ccebb890f10c6b44ef01f1c9b6a366ed" }
+pdfcraft-engine = { git = "https://github.com/storytold/pdfcraft", rev = "49dcfc2a199cd62210abc943724a771302f913a5" }
+pdfcraft-fonts = { git = "https://github.com/storytold/pdfcraft", rev = "49dcfc2a199cd62210abc943724a771302f913a5" }
+pdfcraft-render = { git = "https://github.com/storytold/pdfcraft", rev = "49dcfc2a199cd62210abc943724a771302f913a5" }
 
 document = { path = "crates/document" }
 spreadsheet = { path = "crates/spreadsheet" }
@@ -22,8 +22,8 @@ presentation = { path = "crates/presentation" }
 pdf = { path = "crates/pdf" }
 
 async-channel = "2"
-dirs = "6"
-gpui-kit = "0.12"
+dirs = "7"
+gpui-kit = "0.13"
 image = { version = "0.25", default-features = false }
 serde_json = "1"
 tempfile = "3"
@@ -39,13 +39,13 @@ strip = true
 
 # The engines ship patched PDF and raster stacks; one copy serves every renderer (PdfCraft's).
 [patch.crates-io]
-krilla = { git = "https://github.com/storytold/craft-libs", rev = "6afe03f5b6de3c288ddcd3dbf0bb0320a2b20ca8" }
-hayro = { git = "https://github.com/storytold/craft-libs", rev = "6afe03f5b6de3c288ddcd3dbf0bb0320a2b20ca8" }
-hayro-interpret = { git = "https://github.com/storytold/craft-libs", rev = "6afe03f5b6de3c288ddcd3dbf0bb0320a2b20ca8" }
-hayro-syntax = { git = "https://github.com/storytold/craft-libs", rev = "6afe03f5b6de3c288ddcd3dbf0bb0320a2b20ca8" }
-hayro-jbig2 = { git = "https://github.com/storytold/craft-libs", rev = "6afe03f5b6de3c288ddcd3dbf0bb0320a2b20ca8" }
-hayro-cmap = { git = "https://github.com/storytold/craft-libs", rev = "6afe03f5b6de3c288ddcd3dbf0bb0320a2b20ca8" }
-hayro-postscript = { git = "https://github.com/storytold/craft-libs", rev = "6afe03f5b6de3c288ddcd3dbf0bb0320a2b20ca8" }
-lopdf = { git = "https://github.com/storytold/pdfcraft", rev = "aac23fb4d8133625700ee288351f1a4f256b897a" }
-vello_common = { git = "https://github.com/storytold/pdfcraft", rev = "aac23fb4d8133625700ee288351f1a4f256b897a" }
-vello_cpu = { git = "https://github.com/storytold/pdfcraft", rev = "aac23fb4d8133625700ee288351f1a4f256b897a" }
+krilla = { git = "https://github.com/storytold/craft-libs", rev = "3d597d241e1480be136940bfa5b5ec39f19d73ee" }
+hayro = { git = "https://github.com/storytold/craft-libs", rev = "3d597d241e1480be136940bfa5b5ec39f19d73ee" }
+hayro-interpret = { git = "https://github.com/storytold/craft-libs", rev = "3d597d241e1480be136940bfa5b5ec39f19d73ee" }
+hayro-syntax = { git = "https://github.com/storytold/craft-libs", rev = "3d597d241e1480be136940bfa5b5ec39f19d73ee" }
+hayro-jbig2 = { git = "https://github.com/storytold/craft-libs", rev = "3d597d241e1480be136940bfa5b5ec39f19d73ee" }
+hayro-cmap = { git = "https://github.com/storytold/craft-libs", rev = "3d597d241e1480be136940bfa5b5ec39f19d73ee" }
+hayro-postscript = { git = "https://github.com/storytold/craft-libs", rev = "3d597d241e1480be136940bfa5b5ec39f19d73ee" }
+lopdf = { git = "https://github.com/storytold/pdfcraft", rev = "49dcfc2a199cd62210abc943724a771302f913a5" }
+vello_common = { git = "https://github.com/storytold/pdfcraft", rev = "49dcfc2a199cd62210abc943724a771302f913a5" }
+vello_cpu = { git = "https://github.com/storytold/pdfcraft", rev = "49dcfc2a199cd62210abc943724a771302f913a5" }

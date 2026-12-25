@@ -41,8 +41,9 @@ pub struct Document {
 impl Document {
     pub fn new() -> Self {
         let region = Region::from_locale_vars(|name| std::env::var(name).ok(), || None);
-        let mut session = Session::new(wordcraft_engine::blank_document(&region));
+        let mut session = Session::new(wordcraft_engine::doc::Document::new());
         session.system_region = region;
+        session.doc = session.normal_document();
         session.dirty = false;
         Self { session }
     }
@@ -94,7 +95,11 @@ impl Document {
         let page = layout.pages.get(index)?;
         // macOS-style glyph darkening suits Retina rasters; at 1× it reads as bold.
         let options = RenderOptions {
-            text_darkening: cfg!(target_os = "macos") && scale >= 2.0,
+            text_darkening: if cfg!(target_os = "macos") && scale >= 2.0 {
+                1.0
+            } else {
+                0.0
+            },
             ..RenderOptions::default()
         };
         let raster = wordcraft_render::render_page(&self.session.doc, page, scale, &options);

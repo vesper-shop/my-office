@@ -45,18 +45,13 @@ struct Span {
 }
 
 impl Span {
-    fn new(start: f32, length: f32, max: u32, size: impl Fn(u32) -> f32) -> Self {
-        let mut at = 0.0;
-        let mut index = 0;
-        while index < max && at + size(index) <= start {
-            at += size(index);
-            index += 1;
-        }
+    /// The lines from `index`, which starts at `at`, that begin before `length`.
+    fn new(mut index: u32, mut at: f32, length: f32, max: u32, size: impl Fn(u32) -> f32) -> Self {
         let mut items = Vec::new();
-        while index <= max && at - start < length {
+        while index <= max && at < length {
             let s = size(index);
             if s > 0.0 {
-                items.push((index, at - start, s));
+                items.push((index, at, s));
             }
             at += s;
             index += 1;
@@ -107,7 +102,6 @@ impl SpreadsheetView {
                 _ => {}
             },
         );
-        window.focus(&focus, cx);
         let mut view = Self {
             book,
             focus,
@@ -200,8 +194,7 @@ impl SpreadsheetView {
             f32::from(view.width) / self.zoom - HEADER_W,
             f32::from(view.height) / self.zoom - HEADER_H,
         );
-        let x: f32 = (0..col).map(|c| self.book.column_width(c)).sum();
-        let y: f32 = (0..row).map(|r| self.book.row_height(r)).sum();
+        let (x, y) = (self.book.column_left(col), self.book.row_top(row));
         let (cw, rh) = (self.book.column_width(col), self.book.row_height(row));
         self.scroll.x = self.scroll.x.min(x).max(x + cw - w).max(0.0);
         self.scroll.y = self.scroll.y.min(y).max(y + rh - h).max(0.0);
@@ -272,14 +265,18 @@ impl SpreadsheetView {
 
     fn spans(&self) -> (Span, Span) {
         let size = self.viewport.get().size;
+        let row = self.book.row_at(self.scroll.y);
         let rows = Span::new(
-            self.scroll.y,
+            row,
+            self.book.row_top(row) - self.scroll.y,
             f32::from(size.height) / self.zoom,
             MAX_ROW,
             |r| self.book.row_height(r),
         );
+        let col = self.book.column_at(self.scroll.x);
         let cols = Span::new(
-            self.scroll.x,
+            col,
+            self.book.column_left(col) - self.scroll.x,
             f32::from(size.width) / self.zoom,
             MAX_COL,
             |c| self.book.column_width(c),
@@ -740,6 +737,38 @@ mod tests {
     use gpui_kit::test::TestWindowExt;
 
     use super::*;
+
+    #[gpui_kit::test]
+    fn the_last_row_is_reached_and_clicked_where_it_is_drawn(cx: &mut TestAppContext) {
+        let (window, view) = crate::test_window(cx, |window, cx| {
+            SpreadsheetView::new(Workbook::new(), window, cx)
+        });
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            view.update(cx, |view, cx| {
+                view.book.select(MAX_ROW, MAX_COL, false);
+                view.move_by(0, 0, false, window, cx);
+            });
+            window.render_frame(cx);
+        })
+        .unwrap();
+        cx.update(|cx| {
+            let view = view.read(cx);
+            let (rows, cols) = view.spans();
+            let last = |span: &Span| span.items.last().unwrap().0;
+            assert_eq!((last(&rows), last(&cols)), (MAX_ROW, MAX_COL));
+            let (top, height) = rows.range(MAX_ROW, MAX_ROW).unwrap();
+            let (left, width) = cols.range(MAX_COL, MAX_COL).unwrap();
+            let middle = point(
+                px((left + width / 2.0 + HEADER_W) * view.zoom),
+                px((top + height / 2.0 + HEADER_H) * view.zoom),
+            );
+            assert_eq!(
+                view.cell_at(view.viewport.get().origin + middle, &rows, &cols),
+                Some((MAX_ROW, MAX_COL))
+            );
+        });
+    }
 
     #[gpui_kit::test]
     fn typing_on_the_grid_enters_values_and_formulas(cx: &mut TestAppContext) {

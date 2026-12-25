@@ -13,7 +13,9 @@ offscreen and quits, so no screen-recording permission is needed.
 ## Tests
 
 - Adapters: `crates/*/tests/`, the real engine headless: edit, render, save, reopen.
-- Views: `#[cfg(test)]` in each view, a headless window driven one event at a time.
+- Views and the workspace: `#[cfg(test)]` beside the code, a headless window driven one event at a
+  time.
+- Coverage: `cargo llvm-cov --workspace --summary-only`.
 
 ## Packaging (macOS)
 

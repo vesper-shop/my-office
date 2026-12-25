@@ -24,3 +24,4 @@ snapshot = ["gpui-kit/gpui-fast", "gpui-kit/test-support"]
 # Inter, an openly licensed font, to test text in a chosen font.
 pdfcraft-fonts.workspace = true
 gpui-kit = { workspace = true, features = ["test-support"] }
+tempfile.workspace = true

@@ -4,21 +4,22 @@ use std::path::{Path, PathBuf};
 
 const LIMIT: usize = 12;
 
+/// The default list is empty and is not kept.
+#[derive(Default)]
 pub struct Recent {
     file: Option<PathBuf>,
     paths: Vec<PathBuf>,
 }
 
 impl Recent {
-    pub fn load() -> Self {
-        let file = dirs::config_dir().map(|dir| dir.join("my-office").join("recent.json"));
-        let paths: Vec<PathBuf> = file
-            .as_ref()
-            .and_then(|f| std::fs::read(f).ok())
+    /// The list kept in `file`, without the files that are gone.
+    pub fn load(file: PathBuf) -> Self {
+        let paths: Vec<PathBuf> = std::fs::read(&file)
+            .ok()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default();
         Self {
-            file,
+            file: Some(file),
             paths: paths.into_iter().filter(|p| p.exists()).collect(),
         }
     }
@@ -39,5 +40,34 @@ impl Recent {
         {
             let _ = std::fs::write(file, json);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_newest_files_are_kept_without_repeats() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("my-office").join("recent.json");
+        let mut recent = Recent::load(file.clone());
+        assert!(recent.paths().is_empty());
+
+        let paths: Vec<_> = (0..LIMIT + 2)
+            .map(|i| {
+                let path = dir.path().join(format!("{i}.txt"));
+                std::fs::write(&path, "").unwrap();
+                path
+            })
+            .collect();
+        paths.iter().for_each(|path| recent.push(path));
+        recent.push(&paths[5]);
+        std::fs::remove_file(&paths[4]).unwrap();
+
+        let kept = Recent::load(file);
+        assert_eq!(kept.paths().len(), LIMIT - 1);
+        assert_eq!(kept.paths()[..2], [paths[5].clone(), paths[13].clone()]);
+        assert!(!kept.paths().contains(&paths[4]));
     }
 }

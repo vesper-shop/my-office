@@ -172,7 +172,7 @@ impl Pdf {
 
     /// Adds `text` to the page's content with its top-left corner at `at`, in displayed page
     /// points, wrapping at the page's right edge. Without a chosen font ([`Pdf::use_font`]) the
-    /// engine refuses text its standard fonts can't draw, rather than writing `?`.
+    /// engine draws Latin, Greek and Cyrillic and refuses other scripts, rather than writing `?`.
     pub fn type_text(&mut self, page: usize, at: [f64; 2], text: &str) -> Result<(), String> {
         let (page_width, page_height) = *self
             .page_sizes()

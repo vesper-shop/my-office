@@ -109,6 +109,34 @@ impl Workbook {
         })
     }
 
+    /// The column `x` pixels from the sheet's left edge at 100 % zoom.
+    pub fn column_at(&self, x: f32) -> u32 {
+        self.session.doc().map_or(0, |doc| {
+            doc.wb.sheets[doc.wb.active_sheet()].col_at(f64::from(x))
+        })
+    }
+
+    /// The row `y` pixels from the sheet's top edge at 100 % zoom.
+    pub fn row_at(&self, y: f32) -> u32 {
+        self.session.doc().map_or(0, |doc| {
+            doc.wb.sheets[doc.wb.active_sheet()].row_at(f64::from(y))
+        })
+    }
+
+    /// Where a column starts, in pixels at 100 % zoom.
+    pub fn column_left(&self, col: u32) -> f32 {
+        self.session.doc().map_or(0.0, |doc| {
+            doc.wb.sheets[doc.wb.active_sheet()].col_left(col) as f32
+        })
+    }
+
+    /// Where a row starts, in pixels at 100 % zoom.
+    pub fn row_top(&self, row: u32) -> f32 {
+        self.session.doc().map_or(0.0, |doc| {
+            doc.wb.sheets[doc.wb.active_sheet()].row_top(row) as f32
+        })
+    }
+
     /// The last used row and column, at least the first screenful.
     pub fn extent(&self) -> (u32, u32) {
         let used = self

@@ -71,14 +71,15 @@ fn drawn_and_typed_comments_are_kept() {
 }
 
 #[test]
-fn text_the_standard_fonts_lack_is_written_in_a_chosen_font() {
+fn text_is_written_in_a_font_that_draws_it() {
     let (dir, path) = one_page();
     let mut pdf = Pdf::open(&path).unwrap();
     let blank = pdf.render_page(0, 1.0).unwrap();
-    assert!(pdf.type_text(0, [20.0, 30.0], "Привет").is_err());
+    assert!(pdf.type_text(0, [20.0, 30.0], "你好").is_err());
     assert!(pdf.use_font(0, b"not a font".to_vec()).is_err());
     pdf.use_font(0, pdfcraft_fonts::INTER_REGULAR.to_vec())
         .unwrap();
+    assert!(pdf.type_text(0, [20.0, 30.0], "你好").is_err());
     pdf.type_text(0, [20.0, 30.0], "Привет").unwrap();
     let typed = pdf.render_page(0, 1.0).unwrap();
     assert!((20..60).any(|x| (30..44).any(|y| typed.get_pixel(x, y) != blank.get_pixel(x, y))));

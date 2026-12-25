@@ -8,14 +8,16 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::menu::DropdownMenu as _;
 use gpui_kit::component::notification::Notification;
+use gpui_kit::component::spinner::Spinner;
+use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{ActiveTheme, Icon, Sizable, ThemeColor, TitleBar, WindowExt};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 mod recent;
 
-use self::recent::Recent;
-use crate::editor::{Editor, Kind};
+pub use self::recent::Recent;
+use crate::editor::{Editor, File, Kind};
 
 actions!(
     office,
@@ -103,13 +105,16 @@ pub struct Workspace {
     editors: Vec<Editor>,
     /// The tab in front; `None` shows the start page.
     active: Option<usize>,
+    /// Files still being read.
+    opening: usize,
     recent: Recent,
     focus: FocusHandle,
+    tabs: ScrollHandle,
     observers: HashMap<EntityId, Subscription>,
 }
 
 impl Workspace {
-    pub fn new(files: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(recent: Recent, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let this = cx.entity().downgrade();
@@ -117,20 +122,19 @@ impl Workspace {
             this.update(cx, |this, cx| this.confirm_quit(window, cx))
                 .unwrap_or(true)
         });
-        let mut workspace = Self {
+        Self {
             editors: Vec::new(),
             active: None,
-            recent: Recent::load(),
+            opening: 0,
+            recent,
             focus,
+            tabs: ScrollHandle::new(),
             observers: HashMap::new(),
-        };
-        for path in files {
-            workspace.open(&path, window, cx);
         }
-        workspace
     }
 
-    fn add(&mut self, editor: Editor, window: &mut Window, cx: &mut Context<Self>) {
+    fn add(&mut self, file: File, window: &mut Window, cx: &mut Context<Self>) -> usize {
+        let editor = Editor::new(file, window, cx);
         let observer = match &editor {
             Editor::Document(view) => cx.observe(view, |_, _, cx| cx.notify()),
             Editor::Spreadsheet(view) => cx.observe(view, |_, _, cx| cx.notify()),
@@ -139,42 +143,98 @@ impl Workspace {
         };
         self.observers.insert(editor.entity_id(), observer);
         self.editors.push(editor);
-        self.activate(Some(self.editors.len() - 1), window, cx);
+        cx.notify();
+        self.editors.len() - 1
     }
 
     fn activate(&mut self, index: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
         self.active = index.filter(|i| *i < self.editors.len());
         match self.active {
-            Some(i) => self.editors[i].focus(window, cx),
+            Some(i) => {
+                self.editors[i].focus(window, cx);
+                self.tabs.scroll_to_item(i);
+            }
             None => window.focus(&self.focus, cx),
         }
         cx.notify();
     }
 
-    fn create(&mut self, kind: Kind, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(editor) = Editor::new(kind, window, cx) {
-            self.add(editor, window, cx);
-        }
+    fn create(&mut self, file: File, window: &mut Window, cx: &mut Context<Self>) {
+        let index = self.add(file, window, cx);
+        self.activate(Some(index), window, cx);
     }
 
-    pub fn open(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
-        let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-        if let Some(i) = self
-            .editors
+    /// The tab showing the file at `path`.
+    fn tab(&self, path: &Path, cx: &App) -> Option<usize> {
+        self.editors
             .iter()
-            .position(|e| e.path(cx).as_deref() == Some(path.as_path()))
-        {
-            return self.activate(Some(i), window, cx);
-        }
-        match Editor::open(&path, window, cx) {
-            Ok(editor) => {
-                self.recent.push(&path);
-                self.add(editor, window, cx);
+            .position(|e| e.path(cx).as_deref() == Some(path))
+    }
+
+    /// Opens every file in its own tab, in order, with the first in front. Files are read at the
+    /// same time and off the main thread, so a large one holds up neither the window nor the rest.
+    pub fn open(&mut self, paths: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
+        let files: Vec<_> = paths
+            .iter()
+            .map(|path| {
+                let path = path.canonicalize().unwrap_or_else(|_| path.clone());
+                let file = self.tab(&path, cx).is_none().then(|| {
+                    let path = path.clone();
+                    cx.background_spawn(async move { File::read(&path) })
+                });
+                (path, file)
+            })
+            .collect();
+        self.opening += files.len();
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let mut front = true;
+            for (path, file) in files {
+                let file = match file {
+                    Some(file) => Some(file.await),
+                    None => None,
+                };
+                let shown = this.update_in(cx, |this, window, cx| {
+                    this.opening -= 1;
+                    let index = this.show(&path, file, window, cx);
+                    if front && index.is_some() {
+                        this.activate(index, window, cx);
+                    }
+                    index.is_some()
+                });
+                match shown {
+                    Ok(shown) => front &= !shown,
+                    Err(_) => return,
+                }
             }
-            Err(error) => window.push_notification(
-                Notification::error(error).title("Could not open the file"),
-                cx,
-            ),
+        })
+        .detach();
+    }
+
+    /// The tab for a file that was just read, or that was already open and so was not.
+    fn show(
+        &mut self,
+        path: &Path,
+        file: Option<Result<File, String>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<usize> {
+        cx.notify();
+        if let Some(index) = self.tab(path, cx) {
+            return Some(index);
+        }
+        match file? {
+            Ok(file) => {
+                self.recent.push(path);
+                Some(self.add(file, window, cx))
+            }
+            Err(error) => {
+                window.push_notification(
+                    Notification::error(error).title("Could not open the file"),
+                    cx,
+                );
+                None
+            }
         }
     }
 
@@ -187,10 +247,8 @@ impl Workspace {
         });
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(paths))) = paths.await {
-                this.update_in(cx, |this, window, cx| {
-                    paths.iter().for_each(|p| this.open(p, window, cx))
-                })
-                .ok();
+                this.update_in(cx, |this, window, cx| this.open(&paths, window, cx))
+                    .ok();
             }
         })
         .detach();
@@ -361,36 +419,14 @@ impl Workspace {
     }
 
     fn render_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme().clone();
+        let theme = cx.theme().colors;
         let tabs = self.editors.iter().enumerate().map(|(i, editor)| {
-            let active = self.active == Some(i);
             let dirty = editor.is_dirty(cx);
-            div()
-                .id(("tab", i))
+            Tab::new()
                 .group("tab")
-                .flex()
-                .items_center()
-                .gap_2()
-                .h(px(28.0))
-                .max_w(px(220.0))
-                .pl_3()
-                .pr_1()
-                .rounded_md()
-                .text_sm()
-                .cursor_pointer()
-                .when(active, |d| {
-                    d.bg(theme.background).text_color(theme.foreground)
-                })
-                .when(!active, |d| {
-                    d.text_color(theme.muted_foreground)
-                        .hover(|d| d.bg(theme.secondary))
-                })
-                .on_click(
-                    cx.listener(move |this, _, window, cx| this.activate(Some(i), window, cx)),
-                )
-                .child(Icon::new(editor.kind().icon()).size_3p5())
-                .child(div().flex_1().truncate().child(editor.title(cx)))
-                .child(
+                .label(editor.title(cx))
+                .prefix(Icon::new(editor.kind().icon()).size_3p5())
+                .suffix(
                     div()
                         .relative()
                         .size(px(20.0))
@@ -414,7 +450,7 @@ impl Workspace {
                                 .absolute()
                                 .invisible()
                                 .group_hover("tab", |d| d.visible())
-                                .when(active && !dirty, |b| b.visible())
+                                .when(self.active == Some(i) && !dirty, |b| b.visible())
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     cx.stop_propagation();
                                     this.close(i, window, cx);
@@ -422,46 +458,56 @@ impl Workspace {
                         ),
                 )
         });
-        div()
-            .flex()
-            .items_center()
-            .gap_1()
+        let focus = self.focus.clone();
+        TabBar::new("files")
+            .folder()
             .min_w_0()
+            .menu(self.editors.len() > 1)
+            .max_width(px(220.0))
+            .track_scroll(&self.tabs)
+            .when_some(self.active, |bar, i| bar.selected_index(i))
+            .on_click(cx.listener(|this, i, window, cx| this.activate(Some(*i), window, cx)))
             .children(tabs)
-            .child({
-                let focus = self.focus.clone();
-                Button::new("new")
-                    .icon(IconName::Plus)
-                    .ghost()
-                    .small()
-                    .tooltip("New")
-                    .dropdown_menu(move |menu, _, _| {
-                        menu.action_context(focus.clone())
-                            .menu_with_icon(
-                                "Blank document",
-                                Kind::Document.icon(),
-                                Box::new(NewDocument),
-                            )
-                            .menu_with_icon(
-                                "Blank spreadsheet",
-                                Kind::Spreadsheet.icon(),
-                                Box::new(NewSpreadsheet),
-                            )
-                            .menu_with_icon(
-                                "Blank presentation",
-                                Kind::Presentation.icon(),
-                                Box::new(NewPresentation),
-                            )
-                            .separator()
-                            .menu_with_icon("Open…", IconName::FolderOpen, Box::new(Open))
-                    })
-            })
+            .suffix(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .when(self.opening > 0, |d| d.child(Spinner::new().small()))
+                    .child(
+                        Button::new("new")
+                            .icon(IconName::Plus)
+                            .ghost()
+                            .small()
+                            .tooltip("New")
+                            .dropdown_menu(move |menu, _, _| {
+                                menu.action_context(focus.clone())
+                                    .menu_with_icon(
+                                        "Blank document",
+                                        Kind::Document.icon(),
+                                        Box::new(NewDocument),
+                                    )
+                                    .menu_with_icon(
+                                        "Blank spreadsheet",
+                                        Kind::Spreadsheet.icon(),
+                                        Box::new(NewSpreadsheet),
+                                    )
+                                    .menu_with_icon(
+                                        "Blank presentation",
+                                        Kind::Presentation.icon(),
+                                        Box::new(NewPresentation),
+                                    )
+                                    .separator()
+                                    .menu_with_icon("Open…", IconName::FolderOpen, Box::new(Open))
+                            }),
+                    ),
+            )
     }
 
     fn render_start(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().colors;
         let new_card =
-            |id: &'static str, kind: Kind, label: &'static str| {
+            |id: &'static str, kind: Kind, label: &'static str, action: Box<dyn Action>| {
                 div()
                     .id(id)
                     .group(id)
@@ -470,7 +516,7 @@ impl Workspace {
                     .items_center()
                     .gap_3()
                     .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, window, cx| this.create(kind, window, cx)))
+                    .on_click(move |_, window, cx| window.dispatch_action(action.boxed_clone(), cx))
                     .child(div().h(px(132.0)).flex().items_end().child(
                         paper(kind, &theme).group_hover(id, |d| d.border_color(theme.primary)),
                     ))
@@ -494,7 +540,9 @@ impl Workspace {
                 .rounded_md()
                 .cursor_pointer()
                 .hover(|d| d.bg(theme.secondary_hover))
-                .on_click(cx.listener(move |this, _, window, cx| this.open(&path, window, cx)))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.open(std::slice::from_ref(&path), window, cx)
+                }))
                 .child(
                     Icon::new(kind.icon())
                         .size_4()
@@ -547,16 +595,23 @@ impl Workspace {
                         div()
                             .flex()
                             .gap_10()
-                            .child(new_card("new-document", Kind::Document, "Blank document"))
+                            .child(new_card(
+                                "new-document",
+                                Kind::Document,
+                                "Blank document",
+                                Box::new(NewDocument),
+                            ))
                             .child(new_card(
                                 "new-spreadsheet",
                                 Kind::Spreadsheet,
                                 "Blank spreadsheet",
+                                Box::new(NewSpreadsheet),
                             ))
                             .child(new_card(
                                 "new-presentation",
                                 Kind::Presentation,
                                 "Blank presentation",
+                                Box::new(NewPresentation),
                             )),
                     )
                     .child(
@@ -648,6 +703,12 @@ fn tilde(path: &Path) -> String {
     }
 }
 
+impl Focusable for Workspace {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let title = match self.active {
@@ -667,13 +728,25 @@ impl Render for Workspace {
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .on_action(cx.listener(|this, _: &NewDocument, window, cx| {
-                this.create(Kind::Document, window, cx)
+                this.create(
+                    File::Document(Box::new(::document::Document::new())),
+                    window,
+                    cx,
+                )
             }))
             .on_action(cx.listener(|this, _: &NewSpreadsheet, window, cx| {
-                this.create(Kind::Spreadsheet, window, cx)
+                this.create(
+                    File::Spreadsheet(Box::new(::spreadsheet::Workbook::new())),
+                    window,
+                    cx,
+                )
             }))
             .on_action(cx.listener(|this, _: &NewPresentation, window, cx| {
-                this.create(Kind::Presentation, window, cx)
+                this.create(
+                    File::Presentation(Box::new(::presentation::Presentation::new())),
+                    window,
+                    cx,
+                )
             }))
             .on_action(
                 cx.listener(|this, _: &ShowStart, window, cx| this.activate(None, window, cx)),
@@ -716,7 +789,8 @@ impl Render for Workspace {
                     .bg(cx.theme().secondary)
                     .border_b_1()
                     .border_color(cx.theme().border)
-                    .child(self.render_tabs(cx)),
+                    // The title bar never shrinks below its content, so the tabs ask for no width.
+                    .child(div().w_0().flex_1().flex().child(self.render_tabs(cx))),
             )
             .child(div().flex_1().min_h_0().child(body))
     }
@@ -725,36 +799,209 @@ impl Render for Workspace {
 #[cfg(test)]
 mod tests {
     use core::prelude::v1::test;
-    use gpui_kit::test::TestWindowExt;
+    use gpui_kit::test::{ElementSnapshot, TestWindowExt};
+    use tempfile::TempDir;
 
     use super::*;
 
+    fn workspace(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<Workspace>) {
+        crate::test_window(cx, |window, cx| {
+            Workspace::new(Recent::default(), window, cx)
+        })
+    }
+
+    fn texts(count: usize) -> (TempDir, Vec<PathBuf>) {
+        let dir = tempfile::tempdir().unwrap();
+        // The workspace resolves links, and macOS keeps its temporary directory behind one.
+        let root = dir.path().canonicalize().unwrap();
+        let files = (0..count)
+            .map(|i| {
+                let path = root.join(format!("quarterly report {i}.txt"));
+                std::fs::write(&path, format!("file {i}")).unwrap();
+                path
+            })
+            .collect();
+        (dir, files)
+    }
+
+    /// Opens `files`, waits until they are read, and draws the result.
+    fn open(
+        cx: &mut TestAppContext,
+        window: AnyWindowHandle,
+        workspace: &Entity<Workspace>,
+        files: &[PathBuf],
+    ) {
+        cx.update_window(window, |_, window, cx| {
+            workspace.update(cx, |workspace, cx| workspace.open(files, window, cx))
+        })
+        .unwrap();
+        cx.run_until_parked();
+        draw(cx, window);
+    }
+
+    fn draw(cx: &mut TestAppContext, window: AnyWindowHandle) {
+        cx.update_window(window, |_, window, cx| window.render_frame(cx))
+            .unwrap();
+    }
+
+    fn act(cx: &mut TestAppContext, window: AnyWindowHandle, action: impl Action) {
+        cx.update_window(window, |_, window, cx| {
+            window.dispatch_action(Box::new(action), cx)
+        })
+        .unwrap();
+        cx.run_until_parked();
+        draw(cx, window);
+    }
+
+    fn titles(cx: &mut TestAppContext, workspace: &Entity<Workspace>) -> Vec<SharedString> {
+        cx.update(|cx| {
+            let editors = &workspace.read(cx).editors;
+            editors.iter().map(|e| e.title(cx)).collect()
+        })
+    }
+
+    fn active(cx: &mut TestAppContext, workspace: &Entity<Workspace>) -> Option<usize> {
+        cx.update(|cx| workspace.read(cx).active)
+    }
+
+    fn tab(window: &mut Window, index: usize) -> ElementSnapshot {
+        window.within("files").find(index)
+    }
+
     #[gpui_kit::test]
     fn tabs_open_and_close(cx: &mut TestAppContext) {
-        let (window, workspace) =
-            crate::test_window(cx, |window, cx| Workspace::new(Vec::new(), window, cx));
-        cx.update_window(window, |_, window, cx| {
-            window.render_frame(cx);
-            window.dispatch_action(Box::new(NewSpreadsheet), cx);
-            window.dispatch_action(Box::new(NewDocument), cx);
-            window.render_frame(cx);
-        })
-        .unwrap();
+        let (window, workspace) = workspace(cx);
+        draw(cx, window);
+        act(cx, window, NewSpreadsheet);
+        act(cx, window, NewDocument);
+        assert_eq!(
+            titles(cx, &workspace),
+            ["Untitled spreadsheet", "Untitled document"]
+        );
+        assert_eq!(active(cx, &workspace), Some(1));
+        act(cx, window, CloseTab);
+        assert_eq!(titles(cx, &workspace), ["Untitled spreadsheet"]);
+        assert_eq!(active(cx, &workspace), Some(0));
+        act(cx, window, CloseTab);
+        assert_eq!(active(cx, &workspace), None);
+    }
+
+    #[gpui_kit::test]
+    fn many_files_open_together_and_stay_reachable(cx: &mut TestAppContext) {
+        let (_dir, files) = texts(14);
+        let (window, workspace) = workspace(cx);
+        open(cx, window, &workspace, &files);
+
+        let expected: Vec<_> = (0..14)
+            .map(|i| format!("quarterly report {i}.txt"))
+            .collect();
+        assert_eq!(titles(cx, &workspace), expected);
+        assert_eq!(active(cx, &workspace), Some(0));
         cx.update(|cx| {
             let workspace = workspace.read(cx);
-            assert_eq!(workspace.editors.len(), 2);
-            assert_eq!(workspace.active, Some(1));
-            assert_eq!(workspace.editors[1].title(cx).as_ref(), "Untitled document");
+            assert_eq!(workspace.opening, 0);
+            assert!(workspace.editors[0].path(cx) == Some(files[0].clone()));
         });
+
         cx.update_window(window, |_, window, cx| {
-            window.dispatch_action(Box::new(CloseTab), cx);
-            window.render_frame(cx);
+            let width = window.viewport_size().width;
+            assert!(window.find("new").bounds().right() <= width);
+            assert!(tab(window, 13).bounds().left() > width);
+            window.dispatch_action(Box::new(PreviousTab), cx);
         })
         .unwrap();
-        cx.update(|cx| {
-            let workspace = workspace.read(cx);
-            assert_eq!(workspace.editors.len(), 1);
-            assert_eq!(workspace.active, Some(0));
-        });
+        draw(cx, window);
+        draw(cx, window);
+        assert_eq!(active(cx, &workspace), Some(13));
+        cx.update_window(window, |_, window, _| {
+            let last = tab(window, 13).bounds();
+            assert!(last.right() <= window.find("new").bounds().left());
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn a_press_that_drifts_still_picks_the_tab(cx: &mut TestAppContext) {
+        let (_dir, files) = texts(2);
+        let (window, workspace) = workspace(cx);
+        open(cx, window, &workspace, &files);
+        cx.update_window(window, |_, window, cx| {
+            let at = tab(window, 1).bounds().center();
+            window.drag(at, at + point(px(1.0), px(0.0)), cx);
+        })
+        .unwrap();
+        assert_eq!(active(cx, &workspace), Some(1));
+    }
+
+    #[gpui_kit::test]
+    fn an_open_file_is_shown_instead_of_opened_again(cx: &mut TestAppContext) {
+        let (_dir, files) = texts(3);
+        let (window, workspace) = workspace(cx);
+        open(cx, window, &workspace, &files);
+        open(cx, window, &workspace, &files[2..]);
+        assert_eq!(titles(cx, &workspace).len(), 3);
+        assert_eq!(active(cx, &workspace), Some(2));
+
+        let twice = [files[1].clone(), files[1].clone()];
+        act(cx, window, CloseTab);
+        act(cx, window, CloseTab);
+        open(cx, window, &workspace, &twice);
+        assert_eq!(titles(cx, &workspace).len(), 2);
+    }
+
+    #[gpui_kit::test]
+    fn an_unreadable_file_leaves_the_others_open(cx: &mut TestAppContext) {
+        let (dir, mut files) = texts(2);
+        files.insert(0, dir.path().join("missing.docx"));
+        files.insert(1, dir.path().join("photo.heic"));
+        let (window, workspace) = workspace(cx);
+        open(cx, window, &workspace, &files);
+        assert_eq!(titles(cx, &workspace).len(), 2);
+        assert_eq!(active(cx, &workspace), Some(0));
+        let shown = cx
+            .update_window(window, |_, window, cx| window.notifications(cx).len())
+            .unwrap();
+        assert_eq!(shown, 2);
+    }
+
+    #[gpui_kit::test]
+    fn unsaved_changes_are_asked_about(cx: &mut TestAppContext) {
+        let (_dir, files) = texts(1);
+        let (window, workspace) = workspace(cx);
+        open(cx, window, &workspace, &files);
+        cx.update_window(window, |_, window, cx| window.input("Edited ", cx))
+            .unwrap();
+
+        act(cx, window, CloseTab);
+        assert!(cx.has_pending_prompt());
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        assert_eq!(titles(cx, &workspace).len(), 1);
+
+        act(cx, window, Quit);
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+
+        act(cx, window, CloseTab);
+        cx.simulate_prompt_answer("Save");
+        cx.run_until_parked();
+        assert_eq!(titles(cx, &workspace).len(), 0);
+        let saved = std::fs::read_to_string(&files[0]).unwrap();
+        assert_eq!(saved.trim_end(), "Edited file 0");
+    }
+
+    #[gpui_kit::test]
+    fn a_new_file_is_saved_where_the_user_says(cx: &mut TestAppContext) {
+        let (dir, _) = texts(0);
+        let path = dir.path().join("sheet.xlsx");
+        let (window, workspace) = workspace(cx);
+        draw(cx, window);
+        act(cx, window, NewSpreadsheet);
+        act(cx, window, Save);
+        cx.simulate_new_path_selection(|_| Some(path.clone()));
+        cx.run_until_parked();
+        assert!(path.exists());
+        assert_eq!(titles(cx, &workspace), ["sheet.xlsx"]);
+        cx.update(|cx| assert_eq!(workspace.read(cx).recent.paths(), [path]));
     }
 }

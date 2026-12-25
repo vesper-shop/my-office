@@ -14,13 +14,16 @@ use gpui_kit::*;
 
 use url::Url;
 
-use crate::workspace::Workspace;
+use crate::workspace::{Recent, Workspace};
 
 fn main() {
     let files: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
     // Finder opens documents with an Apple Event, not arguments; it can arrive before the window.
     let (opened, requests) = async_channel::unbounded::<Vec<PathBuf>>();
-    let app = gpui_kit::application().with_assets(assets::AppAssets);
+    // The files live in the one window, so closing it is quitting, on macOS too.
+    let app = gpui_kit::application()
+        .with_assets(assets::AppAssets)
+        .with_quit_mode(QuitMode::LastWindowClosed);
     app.on_open_urls(move |urls| {
         let paths = urls
             .iter()
@@ -41,49 +44,62 @@ fn main() {
             window_min_size: Some(size(px(720.0), px(480.0))),
             ..TitleBar::window_options()
         };
-        let opened = gpui_kit::open_window(options, cx, |window, cx| {
-            cx.new(|cx| Workspace::new(files, window, cx))
+        let opened = gpui_kit::open_window(options, cx, move |window, cx| {
+            cx.new(|cx| {
+                // Files opened for a snapshot are not ones the user opened.
+                let recent = dirs::config_dir()
+                    .filter(|_| !cfg!(feature = "snapshot"))
+                    .map_or_else(Recent::default, |dir| {
+                        Recent::load(dir.join("my-office").join("recent.json"))
+                    });
+                let mut workspace = Workspace::new(recent, window, cx);
+                workspace.open(&files, window, cx);
+                workspace
+            })
         });
-        match opened {
-            Ok((window, workspace)) => {
-                cx.spawn(async move |cx| {
-                    while let Ok(paths) = requests.recv().await {
-                        let _ = window.update(cx, |_, window, cx| {
-                            workspace.update(cx, |workspace, cx| {
-                                for path in &paths {
-                                    workspace.open(path, window, cx);
-                                }
-                            });
-                            window.activate_window();
-                        });
-                    }
-                })
-                .detach();
-                #[cfg(feature = "snapshot")]
-                snapshot::schedule(window, cx);
+        cx.spawn(async move |cx| {
+            let (window, workspace) = match opened.await {
+                Ok(opened) => opened,
+                Err(error) => {
+                    eprintln!("Office could not open its window: {error}");
+                    return cx.update(|cx| cx.quit());
+                }
+            };
+            #[cfg(feature = "snapshot")]
+            cx.update(|cx| snapshot::schedule(window, cx));
+            while let Ok(paths) = requests.recv().await {
+                let _ = window.update(cx, |_, window, cx| {
+                    workspace.update(cx, |workspace, cx| workspace.open(&paths, window, cx));
+                    window.activate_window();
+                });
             }
-            Err(error) => {
-                eprintln!("Office could not open its window: {error}");
-                cx.quit();
-            }
-        }
+        })
+        .detach();
         cx.activate(true);
     });
 }
 
-/// A headless window holding one view, with the app's key bindings installed.
+/// A headless window holding one focused view, with the app's key bindings installed.
 #[cfg(test)]
-fn test_window<V: Render + 'static>(
+fn test_window<V: Focusable + Render>(
     cx: &mut TestAppContext,
     build: impl FnOnce(&mut Window, &mut Context<V>) -> V + 'static,
 ) -> (AnyWindowHandle, Entity<V>) {
-    cx.update(|cx| {
+    let opened = cx.update(|cx| {
         gpui_kit::init(cx);
         theme::init(cx);
         workspace::init(cx);
         gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
             cx.new(|cx| build(window, cx))
         })
-        .expect("test window")
+    });
+    let (window, view) = cx
+        .foreground_executor()
+        .block_test(opened)
+        .expect("test window");
+    cx.update_window(window, |_, window, cx| {
+        window.focus(&view.focus_handle(cx), cx)
     })
+    .unwrap();
+    (window, view)
 }

@@ -27,7 +27,7 @@ pub struct PresentationView {
     deck: Presentation,
     focus: FocusHandle,
     keys: Shortcuts,
-    rail: ScrollHandle,
+    rail: UniformListScrollHandle,
     /// Thumbnails keyed by slide content, so only edited slides are drawn again.
     thumbs: HashMap<usize, Arc<RenderImage>>,
     /// The slide on the canvas: (revision, slide, scale) it was drawn for.
@@ -48,7 +48,7 @@ impl PresentationView {
             blink: Blink::new(&focus, window, cx),
             focus,
             keys: Shortcuts::new(Presentation::shortcuts()),
-            rail: ScrollHandle::new(),
+            rail: UniformListScrollHandle::new(),
             thumbs: HashMap::new(),
             slide: None,
             bounds: Rc::default(),
@@ -62,13 +62,14 @@ impl PresentationView {
         // A command that does not apply (Copy with nothing selected) leaves the deck as it was.
         let _ = super::clipboard::run(id, params, cx, |id, params| self.deck.run(id, params));
         self.blink.update(cx, Blink::restart);
-        self.rail.scroll_to_item(self.deck.current_slide());
+        self.rail
+            .scroll_to_item(self.deck.current_slide(), ScrollStrategy::Nearest);
         cx.notify();
     }
 
     fn go(&mut self, index: usize, cx: &mut Context<Self>) {
         self.deck.go(index);
-        self.rail.scroll_to_item(index);
+        self.rail.scroll_to_item(index, ScrollStrategy::Nearest);
         cx.notify();
     }
 
@@ -229,75 +230,76 @@ impl PresentationView {
 
     fn render_rail(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let count = self.deck.slide_count();
-        let current = self.deck.current_slide();
-        let (w, h) = self.deck.slide_size();
-        let thumb_h = THUMB_W * (h / w) as f32;
-        let scale = f64::from(THUMB_W * window.scale_factor()) / w;
         let keys: Vec<_> = (0..count).filter_map(|i| self.deck.slide_key(i)).collect();
         for (_, image) in self.thumbs.extract_if(|key, _| !keys.contains(key)) {
             cx.drop_image(image, Some(window));
         }
-        let theme = cx.theme().clone();
-        let mut items = Vec::new();
-        for (i, key) in keys.iter().enumerate() {
-            let image = match self.thumbs.get(key) {
-                Some(image) => Some(image.clone()),
-                None => self
-                    .deck
-                    .render(i, scale, false)
-                    .map(render_image)
-                    .inspect(|image| {
-                        self.thumbs.insert(*key, image.clone());
-                    }),
-            };
-            items.push(
-                div()
-                    .id(("slide", i))
-                    .flex()
-                    .gap_2()
-                    .px_3()
-                    .py_1p5()
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| this.go(i, cx)))
-                    .child(
+        let theme = cx.theme();
+        let (border, background) = (theme.border, theme.background);
+        // Only the thumbnails in view are drawn, so a long deck opens as fast as a short one.
+        uniform_list(
+            "rail",
+            count,
+            cx.processor(|this, slides: Range<usize>, window, cx| {
+                let (w, h) = this.deck.slide_size();
+                let scale = f64::from(THUMB_W * window.scale_factor()) / w;
+                let current = this.deck.current_slide();
+                let theme = cx.theme().colors;
+                slides
+                    .map(|i| {
+                        let image = this.deck.slide_key(i).and_then(|key| {
+                            if let Some(image) = this.thumbs.get(&key) {
+                                return Some(image.clone());
+                            }
+                            let image = render_image(this.deck.render(i, scale, false)?);
+                            this.thumbs.insert(key, image.clone());
+                            Some(image)
+                        });
                         div()
-                            .w(px(16.0))
-                            .text_xs()
-                            .text_right()
-                            .text_color(theme.muted_foreground)
-                            .child((i + 1).to_string()),
-                    )
-                    .child(
-                        div()
-                            .w(px(THUMB_W))
-                            .h(px(thumb_h))
-                            .flex_none()
-                            .bg(white())
-                            .rounded_sm()
-                            .border_2()
-                            .border_color(if i == current {
-                                theme.primary
-                            } else {
-                                theme.border.opacity(0.0)
-                            })
-                            .shadow_xs()
-                            .overflow_hidden()
-                            .when_some(image, |d, image| d.child(img(image).size_full())),
-                    ),
-            );
-        }
-        div()
-            .id("rail")
-            .w(px(RAIL_W))
-            .flex_none()
-            .h_full()
-            .py_2()
-            .overflow_y_scroll()
-            .track_scroll(&self.rail)
-            .border_r_1()
-            .border_color(theme.border)
-            .bg(theme.background)
-            .children(items)
+                            .id(("slide", i))
+                            .flex()
+                            .gap_2()
+                            .px_3()
+                            .py_1p5()
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _, cx| this.go(i, cx)))
+                            .child(
+                                div()
+                                    .w(px(16.0))
+                                    .text_xs()
+                                    .text_right()
+                                    .text_color(theme.muted_foreground)
+                                    .child((i + 1).to_string()),
+                            )
+                            .child(
+                                div()
+                                    .w(px(THUMB_W))
+                                    .h(px(THUMB_W * (h / w) as f32))
+                                    .flex_none()
+                                    .bg(white())
+                                    .rounded_sm()
+                                    .border_2()
+                                    .border_color(if i == current {
+                                        theme.primary
+                                    } else {
+                                        theme.border.opacity(0.0)
+                                    })
+                                    .shadow_xs()
+                                    .overflow_hidden()
+                                    .when_some(image, |d, image| d.child(img(image).size_full())),
+                            )
+                    })
+                    .collect::<Vec<_>>()
+            }),
+        )
+        .w(px(RAIL_W))
+        .flex_none()
+        .h_full()
+        .py_2()
+        .track_scroll(&self.rail)
+        .border_r_1()
+        .border_color(border)
+        .bg(background)
     }
 
     fn render_canvas(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -599,6 +601,30 @@ mod tests {
     use gpui_kit::test::TestWindowExt;
 
     use super::*;
+
+    #[gpui_kit::test]
+    fn only_the_thumbnails_in_view_are_drawn(cx: &mut TestAppContext) {
+        let mut deck = Presentation::new();
+        for _ in 0..59 {
+            deck.run("slide.new", json!({})).unwrap();
+        }
+        deck.go(0);
+        let (window, view) =
+            crate::test_window(cx, |window, cx| PresentationView::new(deck, window, cx));
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            let drawn = view.read(cx).thumbs.len();
+            assert!((1..30).contains(&drawn), "{drawn} thumbnails");
+            view.update(cx, |view, cx| view.go(59, cx));
+            window.render_frame(cx);
+            window.render_frame(cx);
+            let view = view.read(cx);
+            let last = view.deck.slide_key(59).unwrap();
+            assert!(view.thumbs.contains_key(&last));
+            assert!(view.thumbs.len() < 60);
+        })
+        .unwrap();
+    }
 
     #[gpui_kit::test]
     fn text_typed_into_a_placeholder_reaches_the_slide(cx: &mut TestAppContext) {

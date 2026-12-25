@@ -3,6 +3,7 @@
 
 use std::time::Duration;
 
+use gpui_kit::test::TestWindowExt;
 use gpui_kit::*;
 
 pub fn schedule(window: AnyWindowHandle, cx: &mut App) {
@@ -14,7 +15,7 @@ pub fn schedule(window: AnyWindowHandle, cx: &mut App) {
             cx.background_executor()
                 .timer(Duration::from_millis(600))
                 .await;
-            let _ = window.update(cx, |_, window, _| window.refresh());
+            let _ = window.update(cx, |_, window, cx| window.render_frame(cx));
         }
         let _ = window.update(cx, |_, window, _| {
             match window.render_to_image() {

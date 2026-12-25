@@ -36,6 +36,8 @@
         "list.active.background": "#0a66d81f",
         "list.active.border": "#0a66d8",
         "list.hover.background": "#f0f0f2",
+        "tab.foreground": "#6e6e73",
+        "tab_bar.background": "#ebebee",
         "title_bar.background": "#ebebee",
         "title_bar.border": "#dcdce0"
       }
@@ -74,6 +76,8 @@
         "list.active.background": "#3b8cf033",
         "list.active.border": "#3b8cf0",
         "list.hover.background": "#2a2a2d",
+        "tab.foreground": "#98989d",
+        "tab_bar.background": "#2a2a2d",
         "title_bar.background": "#2a2a2d",
         "title_bar.border": "#333336"
       }

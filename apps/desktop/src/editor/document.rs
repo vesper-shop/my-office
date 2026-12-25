@@ -31,7 +31,6 @@ impl DocumentView {
     pub fn new(doc: Document, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         let blink = Blink::new(&focus, window, cx);
-        window.focus(&focus, cx);
         let mut view = Self {
             doc,
             pages: Pages::new(),
