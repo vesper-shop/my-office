@@ -104,7 +104,7 @@ impl DocumentView {
         let command =
             |id: &'static str| cx.listener(move |this, _, _, cx| this.run(id, json!({}), cx));
         let f = &self.format;
-        toolbar(cx)
+        toolbar()
             .child(tool("undo", IconName::Undo2, "Undo").on_click(command("edit.undo")))
             .child(tool("redo", IconName::Redo2, "Redo").on_click(command("edit.redo")))
             .child(separator(cx))
@@ -180,7 +180,8 @@ impl DocumentView {
                     .w_auto()
                     .bg(white())
                     .border_b_1()
-                    .border_color(cx.theme().foreground)
+                    .border_color(black())
+                    .text_color(black())
                     .text_size(px(caret.height * scale * 0.75))
                     .child(text.clone())
                     .into_any_element(),

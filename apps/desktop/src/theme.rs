@@ -21,8 +21,7 @@ pub fn init(cx: &mut App) {
     let theme = Theme::global_mut(cx);
     theme.light_theme = light;
     theme.dark_theme = dark;
-    let mode = theme.mode;
-    Theme::change(mode, None, cx);
+    Theme::sync_system_appearance(None, cx);
 }
 
 #[cfg(test)]

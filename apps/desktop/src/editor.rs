@@ -197,7 +197,7 @@ impl Editor {
     }
 }
 
-pub fn toolbar(cx: &App) -> Div {
+pub fn toolbar() -> Div {
     div()
         .flex()
         .flex_none()
@@ -205,9 +205,6 @@ pub fn toolbar(cx: &App) -> Div {
         .gap_0p5()
         .h(px(40.0))
         .px_3()
-        .border_b_1()
-        .border_color(cx.theme().border)
-        .bg(cx.theme().background)
 }
 
 pub fn tool(id: &'static str, icon: IconName, tooltip: &'static str) -> Button {
@@ -230,11 +227,8 @@ pub fn status_bar(cx: &App) -> Div {
         .flex_none()
         .items_center()
         .gap_4()
-        .h(px(26.0))
-        .px_3()
-        .border_t_1()
-        .border_color(cx.theme().border)
-        .bg(cx.theme().background)
+        .h(px(30.0))
+        .px_4()
         .text_xs()
         .text_color(cx.theme().muted_foreground)
 }

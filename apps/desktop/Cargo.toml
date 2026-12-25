@@ -17,7 +17,7 @@ pdf.workspace = true
 url.workspace = true
 
 [features]
-# Development only: `OFFICE_SNAPSHOT=out.png` renders the window offscreen, writes it and quits.
+# Development only: `OFFICE_SNAPSHOT=out` renders the window offscreen to `out-light.png` and `out-dark.png`.
 snapshot = ["gpui-kit/gpui-fast", "gpui-kit/test-support"]
 
 [dev-dependencies]

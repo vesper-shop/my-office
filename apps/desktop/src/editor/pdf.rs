@@ -198,7 +198,7 @@ impl PdfView {
     }
 
     fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        toolbar(cx)
+        toolbar()
             .child(
                 tool("undo", IconName::Undo2, "Undo")
                     .on_click(cx.listener(|this, _, _, cx| this.edit(cx, |pdf, _| pdf.undo()))),
@@ -281,9 +281,14 @@ impl PdfView {
                     .min_w(px(160.0))
                     .border_1()
                     .border_dashed()
-                    .border_color(cx.theme().primary)
+                    .border_color(cx.theme().ring)
                     .text_size(px(TEXT_SIZE as f32 * scale))
-                    .child(Input::new(&self.text).xsmall().appearance(false))
+                    .child(
+                        Input::new(&self.text)
+                            .xsmall()
+                            .appearance(false)
+                            .text_color(black()),
+                    )
                     .into_any_element(),
             );
         }

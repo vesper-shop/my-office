@@ -342,7 +342,7 @@ impl SpreadsheetView {
     fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let command =
             |id: &'static str| cx.listener(move |this, _, window, cx| this.run(id, window, cx));
-        toolbar(cx)
+        toolbar()
             .child(tool("undo", IconName::Undo2, "Undo").on_click(command("edit.undo")))
             .child(tool("redo", IconName::Redo2, "Redo").on_click(command("edit.redo")))
             .child(separator(cx))
@@ -420,7 +420,8 @@ impl SpreadsheetView {
         let theme = cx.theme();
         let z = self.zoom;
         let ((active_row, active_col), (top, left, bottom, right)) = self.book.selection();
-        let line = theme.border;
+        // The sheet is white in both palettes.
+        let line = black().opacity(0.1);
         let header_bg = theme.secondary;
         let mut cells = Vec::new();
         let mut editor = None;
@@ -452,6 +453,7 @@ impl SpreadsheetView {
                     Some(Editing::Cell) => Input::new(&self.input)
                         .xsmall()
                         .appearance(false)
+                        .text_color(black())
                         .into_any_element(),
                     Some(Editing::Bar) => self.input.read(cx).value().into_any_element(),
                     None => cell.text.into_any_element(),
@@ -469,6 +471,7 @@ impl SpreadsheetView {
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .text_size(px(13.0 * z))
+                    .text_color(black())
                     .when_some(cell.fill, |d, [r, g, b]| {
                         d.bg(rgb(u32::from_be_bytes([0, r, g, b])))
                     })
@@ -489,7 +492,7 @@ impl SpreadsheetView {
                             .pb_0()
                             .items_center()
                             .border_2()
-                            .border_color(cx.theme().primary)
+                            .border_color(cx.theme().ring)
                     })
                     .child(content)
                     .into_any_element();
@@ -597,9 +600,9 @@ impl SpreadsheetView {
                     .w(px(sw * z + 1.0))
                     .h(px(sh * z + 1.0))
                     .border_2()
-                    .border_color(theme.primary)
+                    .border_color(theme.ring)
                     .when(top != bottom || left != right, |d| {
-                        d.bg(theme.primary.opacity(0.08))
+                        d.bg(theme.ring.opacity(0.08))
                     })
                     .into_any_element(),
             );
@@ -635,12 +638,7 @@ impl SpreadsheetView {
             .flex()
             .flex_none()
             .items_center()
-            .h(px(30.0))
-            .px_2()
             .gap_1()
-            .border_t_1()
-            .border_color(theme.border)
-            .bg(theme.background)
             .children(self.book.sheets().into_iter().enumerate().map(|(i, name)| {
                 div()
                     .id(("sheet", i))
@@ -691,16 +689,16 @@ impl Render for SpreadsheetView {
             .child(self.render_toolbar(cx))
             .child(self.render_formula_bar(cx))
             .child(self.render_grid(window, cx))
-            .child(self.render_sheets(cx))
             .child(
                 status_bar(cx)
+                    .child(self.render_sheets(cx))
+                    .child(div().flex_1())
                     .when_some(self.error.clone(), |d, e| {
                         d.child(div().text_color(cx.theme().danger).child(e))
                     })
                     .when(self.error.is_none() && cells > 1, |d| {
                         d.child(format!("{cells} cells"))
                     })
-                    .child(div().flex_1())
                     .child(zoom),
             )
     }

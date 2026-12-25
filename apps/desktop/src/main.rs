@@ -9,7 +9,7 @@ mod workspace;
 
 use std::path::PathBuf;
 
-use gpui_kit::component::TitleBar;
+use gpui_kit::component::{Theme, TitleBar};
 use gpui_kit::*;
 
 use url::Url;
@@ -35,7 +35,12 @@ fn main() {
         gpui_kit::init(cx);
         theme::init(cx);
         workspace::init(cx);
+        let titlebar = TitlebarOptions {
+            traffic_light_position: Some(point(px(13.0), px(13.0))),
+            ..TitleBar::title_bar_options()
+        };
         let options = WindowOptions {
+            titlebar: Some(titlebar),
             window_bounds: Some(WindowBounds::centered(
                 None,
                 size(px(1280.0), px(840.0)),
@@ -45,6 +50,11 @@ fn main() {
             ..TitleBar::window_options()
         };
         let opened = gpui_kit::open_window(options, cx, move |window, cx| {
+            window
+                .observe_window_appearance(|window, cx| {
+                    Theme::sync_system_appearance(Some(window), cx)
+                })
+                .detach();
             cx.new(|cx| {
                 // Files opened for a snapshot are not ones the user opened.
                 let recent = dirs::config_dir()

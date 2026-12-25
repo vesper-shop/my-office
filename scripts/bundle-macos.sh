@@ -28,15 +28,17 @@ done
 sed "s/@VERSION@/$version/g" "$desktop/bundle/Info.plist" > "$app/Contents/Info.plist"
 plutil -lint -s "$app/Contents/Info.plist"
 
-iconset=$(mktemp -d)/AppIcon.iconset
+work=$(mktemp -d)
+iconset="$work/AppIcon.iconset"
 mkdir -p "$iconset"
+sips -s format png "$desktop/bundle/icon.svg" --out "$work/icon.png" >/dev/null
 for size in 16 32 128 256 512; do
-	sips -z $size $size "$desktop/bundle/icon.png" --out "$iconset/icon_${size}x${size}.png" >/dev/null
+	sips -z $size $size "$work/icon.png" --out "$iconset/icon_${size}x${size}.png" >/dev/null
 	double=$((size * 2))
-	sips -z $double $double "$desktop/bundle/icon.png" --out "$iconset/icon_${size}x${size}@2x.png" >/dev/null
+	sips -z $double $double "$work/icon.png" --out "$iconset/icon_${size}x${size}@2x.png" >/dev/null
 done
 iconutil -c icns "$iconset" -o "$app/Contents/Resources/AppIcon.icns"
-rm -rf "$(dirname "$iconset")"
+rm -rf "$work"
 
 # Ad-hoc signature: enough to run locally, not notarized.
 for engine in $clis; do

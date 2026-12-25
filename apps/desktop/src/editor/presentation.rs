@@ -183,7 +183,7 @@ impl PresentationView {
         let command = |id: &'static str, params: Value| {
             cx.listener(move |this, _, _, cx| this.run(id, params.clone(), cx))
         };
-        toolbar(cx)
+        toolbar()
             .child(
                 tool("new-slide", IconName::SquarePlus, "New slide")
                     .on_click(command("slide.new", json!({}))),
@@ -280,7 +280,7 @@ impl PresentationView {
                                     .rounded_sm()
                                     .border_2()
                                     .border_color(if i == current {
-                                        theme.primary
+                                        theme.ring
                                     } else {
                                         theme.border.opacity(0.0)
                                     })
@@ -336,7 +336,7 @@ impl PresentationView {
             .iter()
             .map(|frame| [0, 2, 4, 6].map(|i| at(frame.handles[i])))
             .collect();
-        let color = theme.primary;
+        let color = theme.ring;
         let mut marks: Vec<AnyElement> = vec![
             canvas(
                 |_, _, _| {},
@@ -367,7 +367,7 @@ impl PresentationView {
                 .size(px(size))
                 .bg(white())
                 .border_1()
-                .border_color(theme.primary)
+                .border_color(theme.ring)
         };
         for frame in overlay.selected.iter().filter(|frame| frame.resizable) {
             marks.extend(frame.handles.map(|h| knob(at(h), 7.0).into_any_element()));
@@ -387,7 +387,8 @@ impl PresentationView {
                 Some(text) => caret
                     .bg(white())
                     .border_b_1()
-                    .border_color(theme.foreground)
+                    .border_color(black())
+                    .text_color(black())
                     .text_size(px(((y1 - y0) * scale * 0.75) as f32))
                     .child(text.clone())
                     .into_any_element(),

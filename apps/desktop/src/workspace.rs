@@ -10,13 +10,14 @@ use gpui_kit::component::menu::DropdownMenu as _;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::tab::{Tab, TabBar};
-use gpui_kit::component::{ActiveTheme, Icon, Sizable, ThemeColor, TitleBar, WindowExt};
+use gpui_kit::component::{ActiveTheme, Icon, Sizable, Theme, TitleBar, WindowExt};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 mod recent;
 
 pub use self::recent::Recent;
+use crate::assets::LOGO;
 use crate::editor::{Editor, File, Kind};
 
 actions!(
@@ -422,45 +423,41 @@ impl Workspace {
         let theme = cx.theme().colors;
         let tabs = self.editors.iter().enumerate().map(|(i, editor)| {
             let dirty = editor.is_dirty(cx);
-            Tab::new()
-                .group("tab")
-                .label(editor.title(cx))
-                .prefix(Icon::new(editor.kind().icon()).size_3p5())
-                .suffix(
-                    div()
-                        .relative()
-                        .size(px(20.0))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .when(dirty, |d| {
-                            d.child(
-                                div()
-                                    .size(px(7.0))
-                                    .rounded_full()
-                                    .bg(theme.muted_foreground)
-                                    .group_hover("tab", |d| d.invisible()),
-                            )
-                        })
-                        .child(
-                            Button::new(("close", i))
-                                .icon(IconName::X)
-                                .ghost()
-                                .xsmall()
-                                .absolute()
-                                .invisible()
-                                .group_hover("tab", |d| d.visible())
-                                .when(self.active == Some(i) && !dirty, |b| b.visible())
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    cx.stop_propagation();
-                                    this.close(i, window, cx);
-                                })),
-                        ),
-                )
+            Tab::new().group("tab").label(editor.title(cx)).suffix(
+                div()
+                    .relative()
+                    .size(px(20.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .when(dirty, |d| {
+                        d.child(
+                            div()
+                                .size(px(7.0))
+                                .rounded_full()
+                                .bg(theme.muted_foreground)
+                                .group_hover("tab", |d| d.invisible()),
+                        )
+                    })
+                    .child(
+                        Button::new(("close", i))
+                            .icon(IconName::X)
+                            .ghost()
+                            .xsmall()
+                            .absolute()
+                            .invisible()
+                            .group_hover("tab", |d| d.visible())
+                            .when(self.active == Some(i) && !dirty, |b| b.visible())
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.close(i, window, cx);
+                            })),
+                    ),
+            )
         });
         let focus = self.focus.clone();
         TabBar::new("files")
-            .folder()
+            .segmented()
             .min_w_0()
             .menu(self.editors.len() > 1)
             .max_width(px(220.0))
@@ -505,24 +502,44 @@ impl Workspace {
     }
 
     fn render_start(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme().colors;
-        let new_card =
-            |id: &'static str, kind: Kind, label: &'static str, action: Box<dyn Action>| {
-                div()
-                    .id(id)
-                    .group(id)
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap_3()
-                    .cursor_pointer()
-                    .on_click(move |_, window, cx| window.dispatch_action(action.boxed_clone(), cx))
-                    .child(div().h(px(132.0)).flex().items_end().child(
-                        paper(kind, &theme).group_hover(id, |d| d.border_color(theme.primary)),
-                    ))
-                    .child(div().text_sm().child(label))
-            };
-        let recent = self.recent.paths().iter().enumerate().map(|(i, path)| {
+        let theme = cx.theme();
+        let blank_files = div().flex().justify_center().gap_10().children([
+            blank_file(Kind::Document, "Blank document", &NewDocument, theme),
+            blank_file(
+                Kind::Spreadsheet,
+                "Blank spreadsheet",
+                &NewSpreadsheet,
+                theme,
+            ),
+            blank_file(
+                Kind::Presentation,
+                "Blank presentation",
+                &NewPresentation,
+                theme,
+            ),
+        ]);
+        div()
+            .id("start")
+            .size_full()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap_8()
+            .py(px(56.0))
+            .child(img(LOGO).size(px(72.0)).flex_none())
+            .child(blank_files)
+            .child(
+                Button::new("open").label("Open…").outline().on_click(
+                    cx.listener(|this, _, window, cx| this.prompt_open(&Open, window, cx)),
+                ),
+            )
+            .child(self.render_recent(cx))
+    }
+
+    fn render_recent(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let files = self.recent.paths().iter().enumerate().map(|(i, path)| {
             let kind = Kind::of(path).unwrap_or(Kind::Document);
             let name = path
                 .file_name()
@@ -548,113 +565,51 @@ impl Workspace {
                         .size_4()
                         .text_color(theme.muted_foreground),
                 )
-                .child(div().text_sm().child(name))
+                .child(div().flex_1().truncate().text_sm().child(name))
                 .child(
                     div()
-                        .flex_1()
+                        .max_w(relative(0.5))
                         .truncate()
                         .text_xs()
                         .text_color(theme.muted_foreground)
                         .child(folder),
                 )
         });
-        div()
-            .size_full()
-            .flex()
-            .justify_center()
-            .overflow_hidden()
-            .bg(theme.muted)
-            .child(
-                div()
-                    .w_full()
-                    .max_w(px(680.0))
-                    .px_8()
-                    .pt(px(88.0))
-                    .flex()
-                    .flex_col()
-                    .gap_8()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .text_2xl()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child("Office"),
-                            )
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .text_color(theme.muted_foreground)
-                                    .child("Documents, spreadsheets, presentations and PDF."),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .gap_10()
-                            .child(new_card(
-                                "new-document",
-                                Kind::Document,
-                                "Blank document",
-                                Box::new(NewDocument),
-                            ))
-                            .child(new_card(
-                                "new-spreadsheet",
-                                Kind::Spreadsheet,
-                                "Blank spreadsheet",
-                                Box::new(NewSpreadsheet),
-                            ))
-                            .child(new_card(
-                                "new-presentation",
-                                Kind::Presentation,
-                                "Blank presentation",
-                                Box::new(NewPresentation),
-                            )),
-                    )
-                    .child(
-                        div().flex().child(
-                            Button::new("open")
-                                .icon(IconName::FolderOpen)
-                                .label("Open…")
-                                .ghost()
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.prompt_open(&Open, window, cx)
-                                })),
-                        ),
-                    )
-                    .when(!self.recent.paths().is_empty(), |d| {
-                        d.child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap_1()
-                                .child(
-                                    div()
-                                        .px_3()
-                                        .pb_1()
-                                        .text_xs()
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(theme.muted_foreground)
-                                        .child("Recent"),
-                                )
-                                .children(recent),
-                        )
-                    }),
-            )
+        div().w(px(560.0)).flex().flex_col().children(files)
     }
 }
 
+fn blank_file(
+    kind: Kind,
+    label: &'static str,
+    action: &dyn Action,
+    theme: &Theme,
+) -> Stateful<Div> {
+    let action = action.boxed_clone();
+    let paper = paper(kind, theme).group_hover(label, |paper| paper.border_color(theme.ring));
+    div()
+        .id(label)
+        .group(label)
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap_3()
+        .cursor_pointer()
+        .on_click(move |_, window, cx| window.dispatch_action(action.boxed_clone(), cx))
+        .child(div().h(px(132.0)).flex().items_end().child(paper))
+        .child(div().text_sm().child(label))
+}
+
 /// A blank page of `kind` in miniature: text lines, a grid or a 16:9 slide.
-fn paper(kind: Kind, theme: &ThemeColor) -> Div {
-    let line = |width: f32| div().h(px(3.0)).w(relative(width)).bg(theme.border);
+fn paper(kind: Kind, theme: &Theme) -> Div {
+    // The paper is white in both palettes.
+    let ink = black().opacity(0.1);
+    let line = |width: f32| div().h(px(3.0)).w(relative(width)).rounded_full().bg(ink);
     let sheet = div()
         .bg(gpui_kit::white())
         .border_1()
         .border_color(theme.border)
-        .rounded(px(2.0))
+        .rounded(theme.radius)
         .overflow_hidden();
     match kind {
         Kind::Spreadsheet => {
@@ -668,10 +623,8 @@ fn paper(kind: Kind, theme: &ThemeColor) -> Div {
                         .flex_1()
                         .flex()
                         .border_b_1()
-                        .border_color(theme.border)
-                        .children(
-                            (0..5).map(|_| div().flex_1().border_r_1().border_color(theme.border)),
-                        )
+                        .border_color(ink)
+                        .children((0..5).map(|_| div().flex_1().border_r_1().border_color(ink)))
                 }))
         }
         Kind::Presentation => sheet
@@ -717,7 +670,19 @@ impl Render for Workspace {
         };
         window.set_window_title(&title);
         let body = match self.active.and_then(|i| self.editors.get(i)) {
-            Some(editor) => editor.view().into_any_element(),
+            Some(editor) => div()
+                .size_full()
+                .px_2()
+                .pb_2()
+                .child(
+                    div()
+                        .size_full()
+                        .overflow_hidden()
+                        .rounded(cx.theme().radius_lg)
+                        .bg(cx.theme().background)
+                        .child(editor.view()),
+                )
+                .into_any_element(),
             None => self.render_start(cx).into_any_element(),
         };
         div()
@@ -725,7 +690,7 @@ impl Render for Workspace {
             .flex()
             .flex_col()
             .track_focus(&self.focus)
-            .bg(cx.theme().background)
+            .bg(cx.theme().sidebar)
             .text_color(cx.theme().foreground)
             .on_action(cx.listener(|this, _: &NewDocument, window, cx| {
                 this.create(
@@ -786,11 +751,12 @@ impl Render for Workspace {
             }))
             .child(
                 TitleBar::new()
-                    .bg(cx.theme().secondary)
-                    .border_b_1()
-                    .border_color(cx.theme().border)
+                    .h(px(40.0))
+                    .bg(transparent_black())
                     // The title bar never shrinks below its content, so the tabs ask for no width.
-                    .child(div().w_0().flex_1().flex().child(self.render_tabs(cx))),
+                    .when(!self.editors.is_empty(), |bar| {
+                        bar.child(div().w_0().flex_1().flex().child(self.render_tabs(cx)))
+                    }),
             )
             .child(div().flex_1().min_h_0().child(body))
     }
