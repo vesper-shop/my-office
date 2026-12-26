@@ -15,6 +15,7 @@ engine produces and sends input back as commands.
 | `workspace`           | Tabs, start page, open, save, close                               |
 | `editor`              | Reading files, the `FileView` contract, toolbar, status bar       |
 | `editor/*`            | One view per engine, and the pieces they share                    |
+| `reorder`             | Dragging file tabs, sheets and slides into another order          |
 
 Dependencies point one way: `workspace` → `editor` → views → one adapter each. Adapters never depend on
 GPUI and are tested headless in `tests/`.

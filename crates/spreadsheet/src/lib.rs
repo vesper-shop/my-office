@@ -120,6 +120,10 @@ impl Workbook {
             .collect()
     }
 
+    pub fn active_sheet_id(&self) -> Option<u64> {
+        self.sheet().map(|sheet| sheet.uid.get())
+    }
+
     pub fn active_sheet(&self) -> usize {
         self.session.doc().map_or(0, |doc| doc.wb.active_sheet())
     }

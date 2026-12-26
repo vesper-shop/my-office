@@ -20,6 +20,7 @@ mod tests;
 pub use self::recent::Recent;
 use crate::actions::*;
 use crate::editor::{Editor, File, Kind};
+use crate::reorder::{Item, Reordered};
 
 pub struct Workspace {
     editors: Vec<Editor>,
@@ -138,11 +139,33 @@ impl Workspace {
         self.activate(Some(next as usize), window, cx);
     }
 
+    fn reorder(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
+        let editor = self.editors.remove(from);
+        self.editors.insert(to, editor);
+        self.active = self.active.map(|active| match active {
+            active if active == from => to,
+            active if (from..=to).contains(&active) => active - 1,
+            active if (to..from).contains(&active) => active + 1,
+            active => active,
+        });
+        cx.notify();
+    }
+
+    fn move_tab(&mut self, step: isize, cx: &mut Context<Self>) {
+        let Some(active) = self.active else { return };
+        let to = active.checked_add_signed(step);
+        if let Some(to) = to.filter(|to| *to < self.editors.len()) {
+            self.reorder(active, to, cx);
+            self.tabs.scroll_to_item(to);
+        }
+    }
+
     fn render_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().colors;
         let tabs = self.editors.iter().enumerate().map(|(i, editor)| {
             let dirty = editor.is_dirty(cx);
-            Tab::new().group("tab").label(editor.title(cx)).suffix(
+            let name = editor.title(cx);
+            let tab = Tab::new().group("tab").label(name.clone()).suffix(
                 div()
                     .relative()
                     .size(px(20.0))
@@ -172,7 +195,16 @@ impl Workspace {
                                 this.close(i, window, cx);
                             })),
                     ),
-            )
+            );
+            let item = Item {
+                list: "files",
+                axis: Axis::Horizontal,
+                index: i,
+                name,
+            };
+            let reorder =
+                cx.listener(|this, it: &Reordered, _, cx| this.reorder(it.from, it.to, cx));
+            item.reorderable(tab, reorder)
         });
         let focus = self.focus.clone();
         TabBar::new("files")
@@ -320,6 +352,8 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, _: &NextTab, window, cx| this.cycle(1, window, cx)))
             .on_action(cx.listener(|this, _: &PreviousTab, window, cx| this.cycle(-1, window, cx)))
+            .on_action(cx.listener(|this, _: &MoveTabLeft, _, cx| this.move_tab(-1, cx)))
+            .on_action(cx.listener(|this, _: &MoveTabRight, _, cx| this.move_tab(1, cx)))
             .on_action(cx.listener(|this, _: &ZoomIn, window, cx| {
                 if let Some(editor) = this.active.and_then(|i| this.editors.get(i)) {
                     editor.zoom(1, window, cx);

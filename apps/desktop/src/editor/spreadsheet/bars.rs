@@ -7,6 +7,7 @@ use serde_json::json;
 use super::SpreadsheetView;
 use super::editing::Editing;
 use crate::editor::{separator, status_bar, tool, toolbar};
+use crate::reorder::{Item, Reordered};
 
 impl SpreadsheetView {
     pub(super) fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -137,7 +138,14 @@ impl SpreadsheetView {
             .overflow_x_scroll()
             .track_scroll(&self.tabs)
             .children(self.book.sheets().into_iter().map(|(index, name)| {
-                div()
+                let name = SharedString::from(name);
+                let item = Item {
+                    list: "sheets",
+                    axis: Axis::Horizontal,
+                    index,
+                    name: name.clone(),
+                };
+                let sheet = div()
                     .id(("sheet", index))
                     .flex_none()
                     .px_3()
@@ -155,7 +163,58 @@ impl SpreadsheetView {
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.run("sheet.activate", json!({ "sheet": index }), window, cx);
                     }))
-                    .child(name)
+                    .child(name);
+                let reorder = cx.listener(|this, it: &Reordered, window, cx| {
+                    let params = json!({ "sheet": it.from, "to": it.to });
+                    this.run("sheet.move", params, window, cx)
+                });
+                item.reorderable(sheet, reorder)
             }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use core::prelude::v1::test;
+    use gpui_kit::test::TestWindowExt;
+
+    use super::super::tests::Sheet;
+    use super::*;
+    use ::spreadsheet::Workbook;
+
+    #[gpui_kit::test]
+    fn dragged_sheet(cx: &mut TestAppContext) {
+        let mut book = Workbook::new();
+        for _ in 0..3 {
+            book.run("home.insertSheet", json!({})).unwrap();
+        }
+        let names: Vec<_> = book.sheets().into_iter().map(|(_, name)| name).collect();
+        book.run("sheet.hide", json!({ "sheet": 1 })).unwrap();
+        book.run("sheet.activate", json!({ "sheet": 0 })).unwrap();
+        let mut sheet = Sheet::open(book, cx);
+        let order = |sheet: &Sheet| {
+            let sheets = sheet.view(|view| view.book.sheets()).into_iter();
+            let places = sheets.map(|(_, name)| names.iter().position(|it| *it == name).unwrap());
+            places.collect::<Vec<_>>()
+        };
+        sheet.scroll(0.0, -4000.0);
+        let scroll = sheet.view(|view| view.scroll);
+        assert!(scroll.y > 0.0);
+        let tab = |sheet: &Sheet, i| {
+            let bounds = sheet.view(|view| view.tabs.bounds_for_item(i));
+            bounds.unwrap().center()
+        };
+        let (first, second) = (tab(&sheet, 0), tab(&sheet, 1));
+        sheet.step(|window, cx| window.drag(first, second, cx));
+        assert_eq!(order(&sheet), [2, 0, 3]);
+        assert_eq!(sheet.view(|view| view.scroll), scroll);
+        sheet.press("secondary-alt-pagedown secondary-alt-pagedown");
+        assert_eq!(order(&sheet), [2, 3, 0]);
+        sheet.press("secondary-alt-pageup secondary-alt-pageup secondary-alt-pageup");
+        assert_eq!(order(&sheet), [0, 2, 3]);
+
+        let last = tab(&sheet, 2);
+        sheet.step(|window, cx| window.drag(last, last, cx));
+        assert_eq!(sheet.view(|view| view.scroll), Point::default());
     }
 }

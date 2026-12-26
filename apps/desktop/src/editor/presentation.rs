@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use super::caret::Blink;
 use super::keys::Shortcuts;
 use super::{FileView, separator, status_bar, tool, toolbar};
+use crate::actions::{MoveBack, MoveForward};
 
 mod canvas;
 mod input;
@@ -79,6 +80,13 @@ impl PresentationView {
     fn go(&mut self, index: usize, cx: &mut Context<Self>) {
         self.deck.go(index);
         self.show_slide(cx);
+    }
+
+    fn move_slide(&mut self, step: isize, cx: &mut Context<Self>) {
+        let to = self.deck.current_slide().checked_add_signed(step);
+        if let Some(to) = to.filter(|to| *to < self.deck.slide_count()) {
+            self.run("slide.move", json!({ "to": to }), cx);
+        }
     }
 
     /// Pixels per slide point.
@@ -221,6 +229,8 @@ impl Render for PresentationView {
             .track_focus(&self.focus)
             .key_context("Presentation")
             .on_key_down(cx.listener(Self::on_key))
+            .on_action(cx.listener(|this, _: &MoveBack, _, cx| this.move_slide(-1, cx)))
+            .on_action(cx.listener(|this, _: &MoveForward, _, cx| this.move_slide(1, cx)))
             .child(self.render_toolbar(cx))
             .child(
                 div()

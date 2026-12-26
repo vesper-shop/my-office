@@ -3,6 +3,7 @@
 mod actions;
 mod assets;
 mod editor;
+mod reorder;
 #[cfg(feature = "snapshot")]
 mod snapshot;
 mod theme;

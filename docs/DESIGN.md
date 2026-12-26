@@ -9,6 +9,7 @@ Content first: the page, sheet or slide carries the weight; the chrome stays neu
   sheets; slides always fit the window.
 - **Status bar:** position, messages, zoom, and a workbook's sheets.
 - **Start page:** the logo, blank pages in miniature, Open and the recent files.
+- **Order:** file tabs, sheets and slides are dragged into another order. A line shows where one will go.
 - **Color:** `themes/office.json`, light and dark. Warm neutrals, sand for what is selected on paper.
   Views use theme colors only, except for paper and a document's own colors.
 - **Icons:** Lucide; `assets.rs` lists the ones in use.

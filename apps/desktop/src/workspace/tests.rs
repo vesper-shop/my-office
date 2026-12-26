@@ -174,6 +174,32 @@ fn drifting_press(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn dragged_tab(cx: &mut TestAppContext) {
+    let (_dir, files) = texts(3);
+    let (window, workspace) = workspace(cx);
+    open(cx, window, &workspace, &files);
+    cx.update_window(window, |_, window, cx| {
+        let [first, last] = [0, 2].map(|index| tab(window, index).bounds().center());
+        window.drag(first, last, cx);
+    })
+    .unwrap();
+    draw(cx, window);
+    let tabs = |cx: &mut TestAppContext| {
+        let titles = titles(cx, &workspace).into_iter();
+        let numbers = titles.map(|title| title.replace(|it: char| !it.is_ascii_digit(), ""));
+        (numbers.collect::<String>(), active(cx, &workspace))
+    };
+    assert_eq!(tabs(cx), ("120".into(), Some(2)));
+    act(cx, window, MoveTabRight);
+    act(cx, window, MoveTabLeft);
+    assert_eq!(tabs(cx), ("102".into(), Some(1)));
+    act(cx, window, PreviousTab);
+    act(cx, window, MoveTabLeft);
+    act(cx, window, MoveTabRight);
+    assert_eq!(tabs(cx), ("012".into(), Some(1)));
+}
+
+#[gpui_kit::test]
 fn recent_files_in_a_small_window(cx: &mut TestAppContext) {
     let (_dir, files) = texts(12);
     let (window, workspace) = workspace(cx);

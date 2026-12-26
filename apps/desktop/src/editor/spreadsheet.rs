@@ -9,6 +9,7 @@ use self::editing::Editing;
 use self::grid::{Grid, Part};
 use super::FileView;
 use super::keys::Shortcuts;
+use crate::actions::{MoveBack, MoveForward};
 
 mod axis;
 mod bars;
@@ -77,22 +78,35 @@ impl SpreadsheetView {
         if !self.finish_edit(window, cx) {
             return;
         }
-        let before = (self.book.active_sheet(), self.book.selection().0);
+        let (shown, place) = (self.book.active_sheet_id(), self.book.active_sheet());
+        let before = self.book.selection().0;
         self.error =
             super::clipboard::run(id, params, cx, |id, params| self.book.run(id, params)).err();
         let (sheet, active) = (self.book.active_sheet(), self.book.selection().0);
-        if sheet != before.0 {
+        let is_other_sheet = self.book.active_sheet_id() != shown;
+        if is_other_sheet {
             self.scroll = Point::default();
+        }
+        if sheet != place {
             let sheets = self.book.sheets();
             if let Some(tab) = sheets.iter().position(|(index, _)| *index == sheet) {
                 self.tabs.scroll_to_item(tab);
             }
         }
-        if (sheet, active) != before {
+        if is_other_sheet || active != before {
             self.reveal(active);
         }
         self.show_input(window, cx);
         cx.notify();
+    }
+
+    fn move_sheet(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let (active, sheets) = (self.book.active_sheet(), self.book.sheets());
+        let place = sheets.iter().position(|(index, _)| *index == active);
+        let to = place.and_then(|place| sheets.get(place.checked_add_signed(step)?));
+        if let Some((to, _)) = to {
+            self.run("sheet.move", json!({ "to": to }), window, cx);
+        }
     }
 
     fn reveal(&mut self, cell: Cell) {
@@ -216,6 +230,12 @@ impl Render for SpreadsheetView {
             .track_focus(&self.focus)
             .key_context("Spreadsheet")
             .on_key_down(cx.listener(Self::on_key))
+            .on_action(
+                cx.listener(|this, _: &MoveBack, window, cx| this.move_sheet(-1, window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &MoveForward, window, cx| this.move_sheet(1, window, cx)),
+            )
             // The input would take these keys for line breaks and indents.
             .capture_action(cx.listener(|this, enter: &Enter, window, cx| {
                 this.advance((if enter.shift { -1 } else { 1 }, 0), window, cx);
